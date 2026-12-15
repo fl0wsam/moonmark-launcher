@@ -1,0 +1,30 @@
+# Gradle & Build outputs
+.gradle/
+build/
+*/build/
+.kotlin/
+
+# Local environment / SDK paths
+local.properties
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+*.ipr
+*.iws
+.navigation/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Signing keys & secrets
+*.jks
+*.keystore
+*.p12
+*.pem
+
+# OS & Editor clutter
+.DS_Store
+Thumbs.db
+*.swp
+*~

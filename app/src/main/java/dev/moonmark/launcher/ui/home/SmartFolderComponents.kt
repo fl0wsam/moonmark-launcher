@@ -1,0 +1,956 @@
+package dev.moonmark.launcher.ui.home
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import dev.moonmark.launcher.domain.FrictionGateLogic
+import dev.moonmark.launcher.icon.AppIconCache
+import dev.moonmark.launcher.model.AppEntry
+import dev.moonmark.launcher.model.FolderGlyph
+import dev.moonmark.launcher.model.HomeFolder
+import dev.moonmark.launcher.model.LauncherSettings
+import dev.moonmark.launcher.service.NotificationDigestSnapshot
+import dev.moonmark.launcher.theme.LocalLauncherFonts
+import dev.moonmark.launcher.theme.LocalLauncherPalette
+import dev.moonmark.launcher.ui.components.DotStatusIndicator
+import dev.moonmark.launcher.ui.components.MonoCard
+import dev.moonmark.launcher.ui.components.MonoHardwareKey
+import dev.moonmark.launcher.ui.components.PixelAppIcon
+import dev.moonmark.launcher.ui.components.PixelDivider
+
+@Composable
+fun FolderGlyphArt(
+    glyph: FolderGlyph,
+    modifier: Modifier = Modifier,
+    size: Dp = 28.dp
+) {
+    val palette = LocalLauncherPalette.current
+    val grid = folderGlyphMatrix(glyph)
+
+    Canvas(modifier = modifier.size(size)) {
+        val cells = 7
+        val cellW = this.size.width / cells
+        val cellH = this.size.height / cells
+        val pad = cellW * 0.14f
+
+        for (y in 0 until cells) {
+            val row = grid[y]
+            for (x in 0 until cells) {
+                val ch = row[x]
+                if (ch == '.') continue
+                val color = if (ch == '!') palette.accent else palette.ink
+                if (palette.isRetroSquare) {
+                    drawRect(
+                        color = color,
+                        topLeft = Offset(x * cellW + pad, y * cellH + pad),
+                        size = Size(cellW - pad * 2f, cellH - pad * 2f)
+                    )
+                } else {
+                    drawCircle(
+                        color = color,
+                        radius = cellW * 0.36f,
+                        center = Offset(x * cellW + cellW / 2f, y * cellH + cellH / 2f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun folderGlyphMatrix(glyph: FolderGlyph): List<String> = when (glyph) {
+    FolderGlyph.GRID -> listOf(
+        "##...##",
+        "##...##",
+        ".......",
+        "...!...",
+        ".......",
+        "##...##",
+        "##...##"
+    )
+
+    FolderGlyph.COMM -> listOf(
+        ".#####.",
+        "#.....#",
+        "#.!.!.#",
+        "#.....#",
+        ".###.##",
+        "...#...",
+        "..#...."
+    )
+
+    FolderGlyph.WORK -> listOf(
+        "..###..",
+        "..#.#..",
+        "#######",
+        "#..!..#",
+        "#.....#",
+        "#######",
+        "......."
+    )
+
+    FolderGlyph.MEDIA -> listOf(
+        ".#.....",
+        ".##....",
+        ".###...",
+        ".###!..",
+        ".###...",
+        ".##....",
+        ".#....."
+    )
+
+    FolderGlyph.TOOLS -> listOf(
+        "...#...",
+        ".#.!#..",
+        "..###..",
+        "###.###",
+        "..###..",
+        ".#.#.#.",
+        "...#..."
+    )
+
+    FolderGlyph.FINANCE -> listOf(
+        ".....!.",
+        "....##.",
+        "...###.",
+        "..####.",
+        ".#####.",
+        "######.",
+        "......."
+    )
+
+    FolderGlyph.STAR -> listOf(
+        "...!...",
+        "...#...",
+        ".#####.",
+        "..###..",
+        "..#.#..",
+        ".#...#.",
+        "......."
+    )
+
+    FolderGlyph.LOCK -> listOf(
+        "..###..",
+        ".#...#.",
+        ".#...#.",
+        "#######",
+        "###!###",
+        "#######",
+        "......."
+    )
+}
+
+/**
+ * Enlarged 2x2 Smart Folder:
+ * First 3 apps launch directly in 1 tap; 4th slot expands the full folder & editor.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun EnlargedFolderCard(
+    folder: HomeFolder,
+    apps: List<AppEntry>,
+    settings: LauncherSettings,
+    iconCache: AppIconCache?,
+    unreadCounts: Map<String, Int>,
+    focusLockActive: Boolean,
+    onLaunchApp: (AppEntry) -> Unit,
+    onLongPressApp: (AppEntry) -> Unit,
+    onOpenFolder: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalLauncherPalette.current
+    val haptics = LocalHapticFeedback.current
+    val shape = RoundedCornerShape(palette.cardCornerRadius)
+    val totalUnread = if (settings.showNotificationDots) {
+        apps.sumOf { unreadCounts[it.packageName] ?: 0 }
+    } else {
+        0
+    }
+
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(palette.surfaceElevated)
+            .border(
+                width = if (palette.isRetroSquare) 1.5.dp else 1.dp,
+                color = palette.borderStrong,
+                shape = shape
+            )
+            .clickable(onClick = onOpenFolder)
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                FolderGlyphArt(glyph = folder.glyph, size = 16.dp)
+                Text(
+                    text = folder.title,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (totalUnread > 0) {
+                DotStatusIndicator(active = true, size = 7.dp)
+            } else {
+                Text(
+                    text = "[${apps.size}]",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.inkMuted
+                )
+            }
+        }
+
+        val firstThree = apps.take(3)
+        val remainingCount = (apps.size - 3).coerceAtLeast(0)
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FolderQuickAppCell(
+                    app = firstThree.getOrNull(0),
+                    settings = settings,
+                    iconCache = iconCache,
+                    unreadCounts = unreadCounts,
+                    focusLockActive = focusLockActive,
+                    onClick = onLaunchApp,
+                    onLongClick = onLongPressApp,
+                    onEmptyClick = onOpenFolder,
+                    modifier = Modifier.weight(1f)
+                )
+                FolderQuickAppCell(
+                    app = firstThree.getOrNull(1),
+                    settings = settings,
+                    iconCache = iconCache,
+                    unreadCounts = unreadCounts,
+                    focusLockActive = focusLockActive,
+                    onClick = onLaunchApp,
+                    onLongClick = onLongPressApp,
+                    onEmptyClick = onOpenFolder,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FolderQuickAppCell(
+                    app = firstThree.getOrNull(2),
+                    settings = settings,
+                    iconCache = iconCache,
+                    unreadCounts = unreadCounts,
+                    focusLockActive = focusLockActive,
+                    onClick = onLaunchApp,
+                    onLongClick = onLongPressApp,
+                    onEmptyClick = onOpenFolder,
+                    modifier = Modifier.weight(1f)
+                )
+
+                // 4th slot opens full folder modal & settings
+                val slotShape = RoundedCornerShape(palette.iconCornerRadius)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .clip(slotShape)
+                        .background(palette.surface)
+                        .border(1.dp, palette.border, slotShape)
+                        .clickable {
+                            if (settings.hapticsEnabled) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            onOpenFolder()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (remainingCount > 0) "+$remainingCount" else "::",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (remainingCount > 0) palette.accent else palette.inkMuted
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FolderQuickAppCell(
+    app: AppEntry?,
+    settings: LauncherSettings,
+    iconCache: AppIconCache?,
+    unreadCounts: Map<String, Int>,
+    focusLockActive: Boolean,
+    onClick: (AppEntry) -> Unit,
+    onLongClick: (AppEntry) -> Unit,
+    onEmptyClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalLauncherPalette.current
+    val haptics = LocalHapticFeedback.current
+    val slotShape = RoundedCornerShape(palette.iconCornerRadius)
+
+    if (app == null) {
+        Box(
+            modifier = modifier
+                .height(48.dp)
+                .clip(slotShape)
+                .background(palette.surface)
+                .border(1.dp, palette.border, slotShape)
+                .clickable(onClick = onEmptyClick),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "+",
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.inkMuted
+            )
+        }
+        return
+    }
+
+    val guarded = FrictionGateLogic.shouldRequireFriction(app.componentKey, settings, focusLockActive)
+    val unread = if (settings.showNotificationDots) unreadCounts[app.packageName] ?: 0 else 0
+
+    Box(
+        modifier = modifier
+            .height(48.dp)
+            .clip(slotShape)
+            .combinedClickable(
+                onClick = {
+                    if (settings.hapticsEnabled) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    onClick(app)
+                },
+                onLongClick = {
+                    if (settings.hapticsEnabled) {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
+                    onLongClick(app)
+                }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        PixelAppIcon(
+            app = app,
+            iconStyle = settings.iconStyle,
+            iconCache = iconCache,
+            size = 46.dp,
+            showGuardedDot = guarded,
+            unreadCount = unread,
+            pixelGridSize = settings.pixelIconGridSize,
+            customGlyphName = settings.customAppGlyphs[app.componentKey],
+            liteMode = settings.litePerformanceMode,
+            preferNativeMonochrome = settings.preferNativeMonochromeIcons,
+            iconPackPackage = settings.selectedIconPackPackage,
+            dynamicIconsEnabled = settings.dynamicIconsEnabled,
+            calendarMode = settings.calendarDisplayMode
+        )
+    }
+}
+
+/**
+ * Compact 1x1 Smart Folder tile with custom pixel cover glyph.
+ */
+@Composable
+fun CompactFolderTile(
+    folder: HomeFolder,
+    appCount: Int,
+    unreadCount: Int,
+    hapticsEnabled: Boolean,
+    onOpenFolder: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalLauncherPalette.current
+    val haptics = LocalHapticFeedback.current
+    val tileShape = RoundedCornerShape(palette.iconCornerRadius)
+
+    Column(
+        modifier = modifier
+            .clip(tileShape)
+            .clickable {
+                if (hapticsEnabled) {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                onOpenFolder()
+            }
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Box(modifier = Modifier.size(50.dp), contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(tileShape)
+                    .background(palette.surfaceElevated)
+                    .border(
+                        width = if (palette.isRetroSquare) 1.5.dp else 1.dp,
+                        color = palette.borderStrong,
+                        shape = tileShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                FolderGlyphArt(glyph = folder.glyph, size = 26.dp)
+            }
+            if (unreadCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(3.dp)
+                        .size(8.dp)
+                        .clip(if (palette.isRetroSquare) RoundedCornerShape(1.dp) else CircleShape)
+                        .background(palette.accent)
+                )
+            }
+        }
+        Text(
+            text = "${folder.title} [$appCount]",
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+/**
+ * Full-featured Smart Folder modal: launch apps, rename folder, cycle pixel glyph,
+ * switch 1x1 vs 2x2 Enlarged, add/remove apps, or delete folder.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun FolderModalOverlay(
+    folder: HomeFolder,
+    folderApps: List<AppEntry>,
+    allApps: List<AppEntry>,
+    settings: LauncherSettings,
+    iconCache: AppIconCache?,
+    unreadCounts: Map<String, Int>,
+    focusLockActive: Boolean,
+    onLaunchApp: (AppEntry) -> Unit,
+    onLongPressApp: (AppEntry) -> Unit,
+    onUpdateFolder: (HomeFolder) -> Unit,
+    onToggleAppInFolder: (String, String) -> Unit,
+    onDeleteFolder: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalLauncherPalette.current
+    val haptics = LocalHapticFeedback.current
+    var editMode by remember(folder.id) { mutableStateOf(folderApps.isEmpty()) }
+    var draftTitle by remember(folder.id, folder.title) { mutableStateOf(folder.title) }
+    var pickerQuery by remember { mutableStateOf("") }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.72f))
+            .clickable(onClick = onDismiss)
+            .padding(20.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        MonoCard(
+            modifier = Modifier
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+                .heightIn(max = 620.dp)
+                .combinedClickable(onClick = {}, onLongClick = {}),
+            emphasized = true,
+            contentPadding = PaddingValues(16.dp)
+        ) {
+            // Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(palette.iconCornerRadius))
+                            .background(palette.surfaceElevated)
+                            .border(1.dp, palette.borderStrong, RoundedCornerShape(palette.iconCornerRadius))
+                            .clickable {
+                                val allGlyphs = FolderGlyph.entries
+                                val next = allGlyphs[(allGlyphs.indexOf(folder.glyph) + 1) % allGlyphs.size]
+                                onUpdateFolder(folder.copy(glyph = next))
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        FolderGlyphArt(glyph = folder.glyph, size = 22.dp)
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = folder.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = palette.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${folderApps.size} APPS // ${if (folder.isEnlarged) "2x2 ENLARGED" else "1x1 COMPACT"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.inkMuted
+                        )
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    MonoHardwareKey(
+                        label = if (editMode) "DONE" else "EDIT",
+                        onClick = {
+                            if (editMode && draftTitle.isNotBlank() && draftTitle.trim().uppercase() != folder.title) {
+                                onUpdateFolder(folder.copy(title = draftTitle.trim().uppercase()))
+                            }
+                            editMode = !editMode
+                        },
+                        filled = editMode,
+                        compact = true,
+                        hapticsEnabled = settings.hapticsEnabled
+                    )
+                    MonoHardwareKey(
+                        label = "X",
+                        onClick = onDismiss,
+                        compact = true,
+                        hapticsEnabled = settings.hapticsEnabled
+                    )
+                }
+            }
+
+            // Edit controls
+            AnimatedVisibility(visible = editMode) {
+                Column(
+                    modifier = Modifier.padding(top = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val shape = RoundedCornerShape(palette.iconCornerRadius)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(shape)
+                            .background(palette.surfaceElevated)
+                            .border(1.dp, palette.borderStrong, shape)
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        BasicTextField(
+                            value = draftTitle,
+                            onValueChange = { draftTitle = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = palette.ink),
+                            cursorBrush = SolidColor(palette.accent),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        MonoHardwareKey(
+                            label = if (folder.isEnlarged) "SIZE: 2x2" else "SIZE: 1x1",
+                            onClick = { onUpdateFolder(folder.copy(isEnlarged = !folder.isEnlarged)) },
+                            compact = true,
+                            hapticsEnabled = settings.hapticsEnabled,
+                            modifier = Modifier.weight(1f)
+                        )
+                        MonoHardwareKey(
+                            label = "ICON: ${folder.glyph.label}",
+                            onClick = {
+                                val allGlyphs = FolderGlyph.entries
+                                val next = allGlyphs[(allGlyphs.indexOf(folder.glyph) + 1) % allGlyphs.size]
+                                onUpdateFolder(folder.copy(glyph = next))
+                            },
+                            compact = true,
+                            hapticsEnabled = settings.hapticsEnabled,
+                            modifier = Modifier.weight(1f)
+                        )
+                        MonoHardwareKey(
+                            label = "DEL",
+                            onClick = { onDeleteFolder(folder.id) },
+                            accent = true,
+                            compact = true,
+                            hapticsEnabled = settings.hapticsEnabled
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            PixelDivider()
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Column(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (!editMode) {
+                    if (folderApps.isEmpty()) {
+                        Text(
+                            text = "EMPTY FOLDER. TAP EDIT TO ADD APPS.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.inkMuted,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 18.dp)
+                        )
+                    } else {
+                        folderApps.chunked(4).forEach { rowApps ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                rowApps.forEach { app ->
+                                    val guarded = FrictionGateLogic.shouldRequireFriction(
+                                        app.componentKey,
+                                        settings,
+                                        focusLockActive
+                                    )
+                                    val unread = if (settings.showNotificationDots) unreadCounts[app.packageName] ?: 0 else 0
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(palette.iconCornerRadius))
+                                            .combinedClickable(
+                                                onClick = {
+                                                    if (settings.hapticsEnabled) {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    }
+                                                    onLaunchApp(app)
+                                                },
+                                                onLongClick = { onLongPressApp(app) }
+                                            )
+                                            .padding(vertical = 4.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        PixelAppIcon(
+                                            app = app,
+                                            iconStyle = settings.iconStyle,
+                                            iconCache = iconCache,
+                                            size = 48.dp,
+                                            showGuardedDot = guarded,
+                                            unreadCount = unread,
+                                            pixelGridSize = settings.pixelIconGridSize,
+                                            customGlyphName = settings.customAppGlyphs[app.componentKey],
+                                            liteMode = settings.litePerformanceMode,
+                                            preferNativeMonochrome = settings.preferNativeMonochromeIcons,
+                                            iconPackPackage = settings.selectedIconPackPackage,
+                                            dynamicIconsEnabled = settings.dynamicIconsEnabled,
+                                            calendarMode = settings.calendarDisplayMode
+                                        )
+                                        Text(
+                                            text = settings.displayLabelFor(app).uppercase(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                }
+                                repeat(4 - rowApps.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Searchable multi-select app picker for folder membership
+                    val searchShape = RoundedCornerShape(palette.iconCornerRadius)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(searchShape)
+                            .background(palette.surfaceElevated)
+                            .border(1.dp, palette.border, searchShape)
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        if (pickerQuery.isEmpty()) {
+                            Text(
+                                text = "> FILTER APPS TO ADD / REMOVE...",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.inkMuted
+                            )
+                        }
+                        BasicTextField(
+                            value = pickerQuery,
+                            onValueChange = { pickerQuery = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = palette.ink),
+                            cursorBrush = SolidColor(palette.accent),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    val candidates = remember(allApps, pickerQuery, settings.appAliases) {
+                        val q = pickerQuery.trim().lowercase()
+                        allApps.filter { app ->
+                            q.isEmpty() ||
+                                settings.displayLabelFor(app).lowercase().contains(q) ||
+                                app.normalizedLabel.contains(q)
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        candidates.forEach { app ->
+                            val inside = app.componentKey in folder.componentKeys
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(palette.iconCornerRadius))
+                                    .background(if (inside) palette.surfaceElevated else palette.background)
+                                    .border(
+                                        1.dp,
+                                        if (inside) palette.accent else palette.border,
+                                        RoundedCornerShape(palette.iconCornerRadius)
+                                    )
+                                    .clickable { onToggleAppInFolder(folder.id, app.componentKey) }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = settings.displayLabelFor(app).uppercase(),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = palette.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = if (inside) "[ IN ]" else "[ + ]",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (inside) palette.accent else palette.inkMuted
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Calm batch Notification Digest overlay (quiet unread summary).
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun NotificationDigestOverlay(
+    digest: NotificationDigestSnapshot,
+    hasNotificationAccess: Boolean,
+    hapticsEnabled: Boolean,
+    onOpenPackage: (String) -> Unit,
+    onGrantAccess: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalLauncherPalette.current
+    val fonts = LocalLauncherFonts.current
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.72f))
+            .clickable(onClick = onDismiss)
+            .padding(20.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        MonoCard(
+            modifier = Modifier
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+                .heightIn(max = 560.dp)
+                .combinedClickable(onClick = {}, onLongClick = {}),
+            emphasized = true,
+            contentPadding = PaddingValues(16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    DotStatusIndicator(active = digest.totalUnread > 0, size = 9.dp)
+                    Text(
+                        text = "QUIET DIGEST // ${digest.totalUnread}",
+                        fontFamily = fonts.displayFamily,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = palette.ink
+                    )
+                }
+                MonoHardwareKey(
+                    label = "CLOSE",
+                    onClick = onDismiss,
+                    compact = true,
+                    hapticsEnabled = hapticsEnabled
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            PixelDivider()
+            Spacer(modifier = Modifier.height(12.dp))
+
+            if (!hasNotificationAccess) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "GRANT NOTIFICATION ACCESS TO SHOW SUBTLE RED DOTS ON ESSENTIALS AND BATCH-READ UNREAD SUMMARIES HERE.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.inkMuted
+                    )
+                    MonoHardwareKey(
+                        label = "GRANT NOTIFICATION ACCESS",
+                        onClick = onGrantAccess,
+                        accent = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        hapticsEnabled = hapticsEnabled
+                    )
+                }
+            } else if (digest.summaries.isEmpty()) {
+                Text(
+                    text = "ALL CLEAR // ZERO UNREAD NOTIFICATIONS.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.inkMuted,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 22.dp)
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    digest.summaries.forEach { summary ->
+                        val shape = RoundedCornerShape(palette.iconCornerRadius)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(shape)
+                                .background(palette.surfaceElevated)
+                                .border(1.dp, palette.border, shape)
+                                .clickable { onOpenPackage(summary.packageName) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            DotStatusIndicator(active = true, size = 7.dp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = summary.appLabel.uppercase(),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = palette.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "[${summary.count}]",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.accent
+                                    )
+                                }
+                                if (summary.latestTitle.isNotBlank()) {
+                                    Text(
+                                        text = summary.latestTitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (summary.latestPreview.isNotBlank()) {
+                                    Text(
+                                        text = summary.latestPreview,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.inkMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "OPEN >",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.inkMuted
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

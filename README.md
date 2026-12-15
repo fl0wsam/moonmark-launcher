@@ -1,0 +1,81 @@
+# Moonmark Launcher (`v1.0.0`)
+
+A minimalist, retro-futuristic **Android Home Launcher**, **Procedural Live + Static Wallpaper Engine**, and **Bilingual System Keyboard (EN / فارسی)** built with **Kotlin + Jetpack Compose** — engineered to stay ultra-lightweight (`~1.9 MB` R8 release APK) across both flagship phones and low-RAM **8-inch tablets (Android 8.0 / 8.1+)**.
+
+---
+
+## Highlights
+
+### Visual Engine, Themes & Lunar Dial
+- **8 Signature Themes:** `Obsidian Dot`, `Chalk Dot`, `LCD '94`, `Amber CRT`, `Paper E-Ink`, `Terminal`, `Lunar Dark`, and `Lunar Chalk` — with tunable **Display Contrast** (`SOFT`, `STD`, `CRISP+`), procedural **Dot Density** (`SPARSE`, `NORMAL`, `DENSE`), and automatic **Android Dark / Light Mode Sync**.
+- **Interactive Lunar Watch Instrument:** Circular aerospace-style watch HUD on Home with **3 tap-to-cycle faces** (`DIAL` analog hands + dual curved `PWR` & `STEP/DAY` telemetry arcs, `ORB` planetary orbital scanner, and `MRK` emblem), `LOCAL + UT` flight readouts, and 1-tap switching to classic Digital Matrix Clock.
+- **4 Bundled SIL OFL Pixel Fonts:** `Doto`, `Departure Mono`, `Silkscreen`, and `VT323` with independent Display & UI font pickers.
+- **Advanced Icon Engine:**
+  - Native **Android 13+ Monochrome Adaptive Icons** (`AdaptiveIconDrawable.monochrome`)
+  - **16x16 Pixel Pack** (32 handcrafted dot-matrix glyphs with smart auto-matching + per-app picker)
+  - **1-Bit Bayer Pixel** (`12px / 16px / 18px / 24px` ordered dithering)
+  - **External Android Icon Pack** support (`appfilter.xml`)
+  - **Dynamic Calendar & Live Analog Clock Icons** (Calendar day follows Gregorian or Persian Shamsi mode)
+- **Tactile Hardware Audio & Haptics:** Low-latency synthesized key click, confirm chime, and error beep via lazy `SoundPool`.
+
+### Moonmark Wallpaper Studio (Live + Static)
+- **6 Theme-Synced Procedural Styles:** `DOT MATRIX`, `GLYPH RINGS`, `PIXEL HORIZON` (1-bit Bayer dither + perspective grid), `MATRIX RAIN`, `TERMINAL GRID` (CRT scanlines + live oscilloscope), and `LUNAR ORBIT` (parallax stars + orbital chart).
+- **Interactive Live Wallpaper (`WallpaperService`):** Touch ripples, gentle horizontal parallax, zero CPU when hidden, and battery-smart frame pacing in Lite Mode.
+- **Zero-Battery Static Export (`WallpaperManager`):** Exact-resolution bitmap generator for `LOCK`, `HOME`, or `BOTH` screens with optional auto-sync on theme change.
+- **Home Launcher Backdrop Modes:** Choose `CLASSIC DOTS`, `WALLPAPER STYLE` (in-app procedural backdrop), or transparent `LIVE WALLPAPER`.
+
+### Moonmark Bilingual System Keyboard (`InputMethodService`)
+- **Automatic System-Wide Theme & Font Sync:** Hardware-accelerated Canvas keyboard that mirrors your active Moonmark theme, pixel font, orbital flight-deck stripe, dot-matrix backdrop, haptics, and retro key SFX across every app.
+- **English (QWERTY) + Iranian Standard Persian (فارسی):** All 32 Persian letters, dedicated 1-tap **ZWNJ (`نیم‌فاصله`)**, `آ`/`ژ`/harakat shifted & long-press layers, slim persistent number row (`1–0` / `۱–۰`), symbols (`?123` / `=\<`), automatic numeric pad, and a monochrome **Pixel Glyph / Arrow / Kaomoji / Emoji** drawer.
+- **Pro Typing Gestures & Ergonomics:** Spacebar horizontal drag cursor trackpad, swipe-left on Backspace to delete whole word (EN + FA with ZWNJ), long-press alternate popups, clipboard quick-paste strip, Android 15/16 edge-to-edge safe bottom clearance, and centered `740dp` tablet ergonomics.
+
+### Pro Android Launcher Capabilities
+- **Android App Shortcuts & Pinned Shortcuts (`LauncherApps`):** Long-press any app to launch its dynamic/manifest shortcuts; pin web shortcuts and chats straight to Home via `ACTION_CONFIRM_PIN_SHORTCUT`.
+- **Universal Spotlight Search:** Instant math calculator (`450 * 1.15`, `15% of 800`, Persian digits), fuzzy & acronym matching (`whtsp`, `gs`), accidental Persian-layout typo rescue (`لخخلث` → `Google`), optional Contacts (`CALL`/`SMS`), `RECENT` apps strip, `[NEW]` install tags, auto-categories (`ALL / REC / NEW / WRK / SOC / MED / TLS / PRD / GAM`), and 1-tap `WEB / MAPS / PLAY` fallbacks.
+- **Work Profile & Private Space Support:** Multi-profile `LauncherApps` integration with `[W]` badges and a 1-tap pause/resume Work toggle.
+- **Persian Solar Hijri (Shamsi) Calendar:** Switch effortlessly between `GREGORIAN`, `SHAMSI`, and `DUAL` modes across Home, Lunar Dial, and Dynamic Calendar icon.
+- **Swipeable Widget Bay (11 Modular Widgets):** Weather & World Clock, AI Quota Tracker, 7-Day Habits Matrix, Calendar Agenda & D-Day Countdown, Dot-Matrix Pedometer & Screen Time, Hardware Controls, Pomodoro Focus Timer, Magnetic Compass, Media Transport Deck, Quick Checklist, and **Multi-Slot Native Android Widgets** (up to 5 third-party widgets with `S / M / L` heights).
+- **Drag & Drop Essentials, Smart Folders & Flexible Dock:** Drag icons in `ORD` mode, compact `1×1` & enlarged `2×2` Smart Folders, `HARDWARE BAR` or `4-APP QUICK DOCK`, full-screen gestures, Home-button action, and a **30-Second Quick Setup Wizard**.
+
+### Intentional Focus, Detox & Privacy
+- **Friction Keypad Gate & Intent Time Budget:** Random `4 / 6 / 8`-digit challenge + breathing pause + `2M / 5M / 15M / FREE` reminders and daily/lifetime **Resisted Impulses** scorecard.
+- **Scheduled Auto-Profiles:** Automatic `Work Profile` and overnight `Night Detox` overlays without overwriting base settings.
+- **Private App Vault & Double-Tap Lock:** Biometric + fallback PIN vault, zero-content-reading `AccessibilityService` lock, Quiet Notification Digest, and dependency-free JSON Backup & Restore.
+
+### Tablet Adaptive Layout & Lite Performance Engine
+- **Phone & 8-Inch Tablet Ready (Android 8.0+):** 2-Pane Split Dashboard in landscape, spacious portrait grid, and 2/3-column A–Z Drawer.
+- **Lite Performance Mode (Auto-Detected on <= 3.5 GB RAM):** Minute-only `ACTION_TIME_TICK` clock, zero-animation instant overlays, compact `64px` icon decode target, single-pass `BitmapShader` backdrop, and KB-bounded LRU icon cache with `onTrimMemory` eviction.
+
+---
+
+## Build & Test
+
+Requires **JDK 17 or JDK 21** and Android SDK (`compileSdk = 36`, `minSdk = 26`).
+
+```bash
+# Run all JVM unit tests
+./gradlew testDebugUnitTest
+
+# Build R8-minified Release APK
+./gradlew assembleRelease
+
+# Build Debug APK
+./gradlew assembleDebug
+
+# Install Release APK on connected device
+adb install -r app/build/outputs/apk/release/app-release.apk
+```
+
+---
+
+## Open-Source Font Licenses
+All bundled pixel fonts are licensed under the **SIL Open Font License 1.1**:
+- [Departure Mono](https://departuremono.com/) by Helena Zhang
+- [Doto](https://fonts.google.com/specimen/Doto)
+- [Silkscreen](https://fonts.google.com/specimen/Silkscreen)
+- [VT323](https://fonts.google.com/specimen/VT323)
+
+---
+
+## License
+Moonmark Launcher is licensed under the [MIT License](LICENSE).

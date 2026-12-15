@@ -1,0 +1,106 @@
+package dev.moonmark.launcher.domain
+
+import java.time.DayOfWeek
+import java.time.LocalDate
+
+data class ShamsiDate(
+    val year: Int,
+    val month: Int, // 1..12
+    val day: Int    // 1..31
+) {
+    val monthLatin: String
+        get() = LATIN_MONTHS[(month - 1).coerceIn(0, 11)]
+
+    val monthShortLatin: String
+        get() = SHORT_LATIN_MONTHS[(month - 1).coerceIn(0, 11)]
+
+    val monthPersian: String
+        get() = PERSIAN_MONTHS[(month - 1).coerceIn(0, 11)]
+
+    companion object {
+        private val LATIN_MONTHS = arrayOf(
+            "FARVARDIN", "ORDIBEHESHT", "KHORDAD", "TIR", "MORDAD", "SHAHRIVAR",
+            "MEHR", "ABAN", "AZAR", "DEY", "BAHMAN", "ESFAND"
+        )
+        private val SHORT_LATIN_MONTHS = arrayOf(
+            "FAR", "ORD", "KHR", "TIR", "MOR", "SHH",
+            "MHR", "ABN", "AZR", "DEY", "BHM", "ESF"
+        )
+        private val PERSIAN_MONTHS = arrayOf(
+            "فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور",
+            "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند"
+        )
+    }
+}
+
+/**
+ * Pure-Kotlin exact Gregorian <-> Persian Solar Hijri (Jalali / Shamsi) calendar converter.
+ * Zero external dependencies and 100% JVM unit-testable.
+ */
+object PersianCalendarLogic {
+
+    fun fromGregorian(date: LocalDate): ShamsiDate {
+        return fromGregorian(date.year, date.monthValue, date.dayOfMonth)
+    }
+
+    fun fromGregorian(gy: Int, gm: Int, gd: Int): ShamsiDate {
+        val gdm = intArrayOf(0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334)
+        val gy2 = if (gm > 2) gy + 1 else gy
+        var days = 355666 + (365 * gy) + ((gy2 + 3) / 4) - ((gy2 + 99) / 100) + ((gy2 + 399) / 400) + gd + gdm[gm - 1]
+        var jy = -1595 + (33 * (days / 12053))
+        days %= 12053
+        jy += 4 * (days / 1461)
+        days %= 1461
+        if (days > 365) {
+            jy += (days - 1) / 365
+            days = (days - 1) % 365
+        }
+        val jm: Int
+        val jd: Int
+        if (days < 186) {
+            jm = 1 + (days / 31)
+            jd = 1 + (days % 31)
+        } else {
+            jm = 7 + ((days - 186) / 30)
+            jd = 1 + ((days - 186) % 30)
+        }
+        return ShamsiDate(year = jy, month = jm, day = jd)
+    }
+
+    fun formatCompactLatin(date: LocalDate): String {
+        val s = fromGregorian(date)
+        return String.format("%02d %s %04d", s.day, s.monthShortLatin, s.year)
+    }
+
+    fun formatCompactShort(date: LocalDate): String {
+        val s = fromGregorian(date)
+        return String.format("%02d %s", s.day, s.monthShortLatin)
+    }
+
+    fun formatPersian(date: LocalDate): String {
+        val s = fromGregorian(date)
+        return "${toPersianDigits(s.day.toString())} ${s.monthPersian} ${toPersianDigits(s.year.toString())}"
+    }
+
+    fun weekdayShortLatin(dow: DayOfWeek): String = when (dow) {
+        DayOfWeek.SATURDAY -> "SHN"
+        DayOfWeek.SUNDAY -> "YEK"
+        DayOfWeek.MONDAY -> "DOS"
+        DayOfWeek.TUESDAY -> "SES"
+        DayOfWeek.WEDNESDAY -> "CHA"
+        DayOfWeek.THURSDAY -> "PNJ"
+        DayOfWeek.FRIDAY -> "JOM"
+    }
+
+    fun toPersianDigits(input: String): String {
+        val sb = StringBuilder(input.length)
+        for (ch in input) {
+            if (ch in '0'..'9') {
+                sb.append(('۰'.code + (ch - '0')).toChar())
+            } else {
+                sb.append(ch)
+            }
+        }
+        return sb.toString()
+    }
+}

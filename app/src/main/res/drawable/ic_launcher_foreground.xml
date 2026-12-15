@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Precision outer orbital ring -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#4D6380"
+        android:strokeWidth="2.2"
+        android:pathData="M54,28 A23,23 0 1,1 53.99,28 Z" />
+    <!-- Top 12-o'clock calibration mark dot -->
+    <path
+        android:fillColor="#C92A2A"
+        android:pathData="M54,24.5 a3.2,3.2 0 1,0 0,6.4 a3.2,3.2 0 1,0 0,-6.4 Z" />
+    <!-- Crisp geometric lunar crescent -->
+    <path
+        android:fillColor="#F1F4F8"
+        android:pathData="M57,37 A14,14 0 1,0 67.5,60.5 A11.5,11.5 0 1,1 57,37 Z" />
+    <!-- Orbital companion marker dot -->
+    <path
+        android:fillColor="#DC5E28"
+        android:pathData="M65,44 a3.4,3.4 0 1,0 0,6.8 a3.4,3.4 0 1,0 0,-6.8 Z" />
+    <!-- 4-band orbital telemetry bar -->
+    <path android:fillColor="#2B5B8C" android:pathData="M34,79h9v3.2h-9z" />
+    <path android:fillColor="#E5A93B" android:pathData="M44.5,79h9v3.2h-9z" />
+    <path android:fillColor="#DC5E28" android:pathData="M55,79h9v3.2h-9z" />
+    <path android:fillColor="#C92A2A" android:pathData="M65.5,79h8.5v3.2h-8.5z" />
+</vector>
