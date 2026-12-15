@@ -4,6 +4,28 @@ A minimalist, retro-futuristic **Android Home Launcher**, **Procedural Live + St
 
 ---
 
+## Screenshots
+
+### Launcher Home & Theme Studio
+
+| Lunar Dark (`DIAL` HUD) | Lunar Chalk (`DIAL` HUD) | Obsidian Dot (`Matrix`) | Theme Studio (8 Themes) |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/home-lunar-dark-dial.png" width="205" alt="Moonmark Launcher Lunar Dark Dial" /> | <img src="docs/screenshots/home-lunar-chalk-dial.png" width="205" alt="Moonmark Launcher Lunar Chalk Dial" /> | <img src="docs/screenshots/home-obsidian-matrix.png" width="205" alt="Moonmark Launcher Obsidian Dot Matrix" /> | <img src="docs/screenshots/theme-studio.png" width="205" alt="Moonmark Launcher Theme Studio" /> |
+
+### Procedural Wallpapers (Live + Static)
+
+| Lunar Orbit | Pixel Horizon (1-Bit Bayer) | Glyph Rings | Terminal Grid (Oscilloscope) |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/wallpaper-lunar-orbit.png" width="205" alt="Moonmark Lunar Orbit Wallpaper" /> | <img src="docs/screenshots/wallpaper-pixel-horizon.png" width="205" alt="Moonmark Pixel Horizon Wallpaper" /> | <img src="docs/screenshots/wallpaper-glyph-rings.png" width="205" alt="Moonmark Glyph Rings Wallpaper" /> | <img src="docs/screenshots/wallpaper-terminal-grid.png" width="205" alt="Moonmark Terminal Grid Wallpaper" /> |
+
+### Spotlight Search & Bilingual System Keyboard (`EN` / `فارسی`)
+
+| Spotlight Calc + EN Keyboard | Iranian Standard Persian (`نیم‌فاصله`) | Monochrome `PX` Glyph Drawer |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/spotlight-keyboard-en.png" width="260" alt="Moonmark Spotlight Search and English Keyboard" /> | <img src="docs/screenshots/keyboard-persian.png" width="260" alt="Moonmark Persian Keyboard" /> | <img src="docs/screenshots/keyboard-px-drawer.png" width="260" alt="Moonmark Pixel Glyph Drawer" /> |
+
+---
+
 ## Highlights
 
 ### Visual Engine, Themes & Lunar Dial
