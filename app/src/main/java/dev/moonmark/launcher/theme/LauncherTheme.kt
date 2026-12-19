@@ -10,6 +10,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -364,7 +365,8 @@ fun fontFamilyFor(choice: PixelFontChoice): FontFamily =
 
 fun buildLauncherTypography(
     displayChoice: PixelFontChoice,
-    bodyChoice: PixelFontChoice
+    bodyChoice: PixelFontChoice,
+    disableCursiveBreakingSpacing: Boolean = false
 ): Typography {
     val displayFamily = fontFamilyFor(displayChoice)
     val bodyFamily = fontFamilyFor(bodyChoice)
@@ -378,6 +380,7 @@ fun buildLauncherTypography(
         PixelFontChoice.SILKSCREEN -> 0.88f
         else -> 1.0f
     }
+    fun spIfLatin(value: Float) = if (disableCursiveBreakingSpacing) 0.sp else value.sp
 
     return Typography(
         displayLarge = TextStyle(
@@ -392,63 +395,63 @@ fun buildLauncherTypography(
             fontWeight = FontWeight.Bold,
             fontSize = (34f * displayScale).sp,
             lineHeight = (38f * displayScale).sp,
-            letterSpacing = 1.5.sp
+            letterSpacing = spIfLatin(1.5f)
         ),
         headlineMedium = TextStyle(
             fontFamily = displayFamily,
             fontWeight = FontWeight.SemiBold,
             fontSize = (22f * displayScale).sp,
             lineHeight = (26f * displayScale).sp,
-            letterSpacing = 1.sp
+            letterSpacing = spIfLatin(1.0f)
         ),
         titleMedium = TextStyle(
             fontFamily = bodyFamily,
             fontWeight = FontWeight.Bold,
             fontSize = (15f * bodyScale).sp,
             lineHeight = (20f * bodyScale).sp,
-            letterSpacing = 0.8.sp
+            letterSpacing = spIfLatin(0.8f)
         ),
         titleSmall = TextStyle(
             fontFamily = bodyFamily,
             fontWeight = FontWeight.Medium,
             fontSize = (13f * bodyScale).sp,
             lineHeight = (18f * bodyScale).sp,
-            letterSpacing = 0.7.sp
+            letterSpacing = spIfLatin(0.7f)
         ),
         bodyLarge = TextStyle(
             fontFamily = bodyFamily,
             fontWeight = FontWeight.Normal,
             fontSize = (14f * bodyScale).sp,
             lineHeight = (20f * bodyScale).sp,
-            letterSpacing = 0.3.sp
+            letterSpacing = spIfLatin(0.3f)
         ),
         bodyMedium = TextStyle(
             fontFamily = bodyFamily,
             fontWeight = FontWeight.Normal,
             fontSize = (12.5f * bodyScale).sp,
             lineHeight = (17.5f * bodyScale).sp,
-            letterSpacing = 0.25.sp
+            letterSpacing = spIfLatin(0.25f)
         ),
         labelLarge = TextStyle(
             fontFamily = bodyFamily,
             fontWeight = FontWeight.Bold,
             fontSize = (12f * bodyScale).sp,
             lineHeight = (16f * bodyScale).sp,
-            letterSpacing = 1.1.sp
+            letterSpacing = spIfLatin(1.1f)
         ),
         labelMedium = TextStyle(
             fontFamily = bodyFamily,
             fontWeight = FontWeight.Medium,
             fontSize = (10.5f * bodyScale).sp,
             lineHeight = (14f * bodyScale).sp,
-            letterSpacing = 0.9.sp
+            letterSpacing = spIfLatin(0.9f)
         ),
         labelSmall = TextStyle(
             fontFamily = bodyFamily,
             fontWeight = FontWeight.Normal,
             fontSize = (9.5f * bodyScale).sp,
             lineHeight = (12f * bodyScale).sp,
-            letterSpacing = 0.8.sp
+            letterSpacing = spIfLatin(0.8f)
         )
     )
 }
@@ -483,8 +486,12 @@ fun MoonmarkTheme(
             bodyChoice = bodyFont
         )
     }
-    val typography = remember(displayFont, bodyFont) {
-        buildLauncherTypography(displayFont, bodyFont)
+    val localeLang = LocalConfiguration.current.locales.let {
+        if (!it.isEmpty) it[0].language.lowercase() else "en"
+    }
+    val disableCursiveBreakingSpacing = localeLang == "fa" || localeLang == "ar"
+    val typography = remember(displayFont, bodyFont, disableCursiveBreakingSpacing) {
+        buildLauncherTypography(displayFont, bodyFont, disableCursiveBreakingSpacing)
     }
     val colorScheme = remember(palette) {
         if (palette.isDark) {

@@ -2,6 +2,7 @@ package dev.moonmark.launcher.data
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
@@ -23,7 +24,6 @@ import dev.moonmark.launcher.model.BottomDockMode
 import dev.moonmark.launcher.model.CalendarDisplayMode
 import dev.moonmark.launcher.model.ChecklistCodec
 import dev.moonmark.launcher.model.ChecklistItem
-import dev.moonmark.launcher.model.LunarDialFaceMode
 import dev.moonmark.launcher.model.DisplayContrastPreset
 import dev.moonmark.launcher.model.DotGridDensity
 import dev.moonmark.launcher.model.EssentialsOrderLogic
@@ -33,18 +33,21 @@ import dev.moonmark.launcher.model.GestureAction
 import dev.moonmark.launcher.model.HabitCodec
 import dev.moonmark.launcher.model.HabitItem
 import dev.moonmark.launcher.model.HabitLogic
+import dev.moonmark.launcher.model.HomeBackdropMode
 import dev.moonmark.launcher.model.HomeClockStyle
 import dev.moonmark.launcher.model.HomeFolder
 import dev.moonmark.launcher.model.HomeFolderCodec
 import dev.moonmark.launcher.model.HomeLayoutMode
 import dev.moonmark.launcher.model.HomeWidgetType
-import dev.moonmark.launcher.model.HomeBackdropMode
 import dev.moonmark.launcher.model.HostedWidgetSlot
 import dev.moonmark.launcher.model.HostedWidgetSlotCodec
+import dev.moonmark.launcher.model.KeyboardHapticStrength
 import dev.moonmark.launcher.model.KeyboardHeightPreset
 import dev.moonmark.launcher.model.KeyboardLanguage
 import dev.moonmark.launcher.model.LauncherIconStyle
 import dev.moonmark.launcher.model.LauncherSettings
+import dev.moonmark.launcher.model.LunarDialComplication
+import dev.moonmark.launcher.model.LunarDialFaceMode
 import dev.moonmark.launcher.model.PinnedShortcutCodec
 import dev.moonmark.launcher.model.PinnedShortcutEntry
 import dev.moonmark.launcher.model.WallpaperStyle
@@ -52,23 +55,56 @@ import dev.moonmark.launcher.model.WeatherSnapshot
 import dev.moonmark.launcher.model.WidgetHeightSize
 import dev.moonmark.launcher.theme.LauncherThemeId
 import dev.moonmark.launcher.theme.PixelFontChoice
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
-private val Context.launcherDataStore: DataStore<Preferences> by preferencesDataStore(
+private val Context.legacyLauncherDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "moonmark_launcher_prefs"
 )
 
-class SettingsRepository(private val context: Context) {
+private val Context.launcherConfigDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "moonmark_launcher_config"
+)
 
-    private val defaultLiteMode: Boolean = DeviceProfileLogic.isLowRamHardware(context)
+private val Context.runtimeStateDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "moonmark_runtime_state"
+)
 
-    private object Keys {
+private val Context.imePrefsDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "moonmark_ime_prefs"
+)
+
+private val splitMigrationMutex = Mutex()
+
+class SettingsRepository internal constructor(
+    private val configStore: DataStore<Preferences>,
+    private val runtimeStore: DataStore<Preferences>,
+    private val imeStore: DataStore<Preferences>,
+    private val legacyStore: DataStore<Preferences>?,
+    private val defaultLiteMode: Boolean
+) {
+
+    constructor(context: Context) : this(
+        configStore = context.applicationContext.launcherConfigDataStore,
+        runtimeStore = context.applicationContext.runtimeStateDataStore,
+        imeStore = context.applicationContext.imePrefsDataStore,
+        legacyStore = context.applicationContext.legacyLauncherDataStore,
+        defaultLiteMode = DeviceProfileLogic.isLowRamHardware(context)
+    )
+
+    internal object Keys {
+        val MIGRATED_SPLIT_V2 = booleanPreferencesKey("migrated_split_v2")
         val THEME_ID = stringPreferencesKey("theme_id")
         val DISPLAY_FONT = stringPreferencesKey("display_font")
         val BODY_FONT = stringPreferencesKey("body_font")
@@ -158,6 +194,7 @@ class SettingsRepository(private val context: Context) {
         val WALLPAPER_FRAME_MARKS = booleanPreferencesKey("wallpaper_frame_marks")
         val WALLPAPER_RIPPLES = booleanPreferencesKey("wallpaper_ripples")
         val WALLPAPER_AUTO_SYNC_STATIC = booleanPreferencesKey("wallpaper_auto_sync_static")
+        val HOME_WALLPAPER_DIM_PERCENT = intPreferencesKey("home_wallpaper_dim_percent")
         val KB_DEFAULT_LANG = stringPreferencesKey("kb_default_lang")
         val KB_SHOW_NUMBER_ROW = booleanPreferencesKey("kb_show_number_row")
         val KB_PERSIAN_DIGITS = booleanPreferencesKey("kb_persian_digits")
@@ -166,6 +203,10 @@ class SettingsRepository(private val context: Context) {
         val KB_HAPTICS_ENABLED = booleanPreferencesKey("kb_haptics_enabled")
         val KB_SHOW_DOT_BACKDROP = booleanPreferencesKey("kb_show_dot_backdrop")
         val KB_AUTO_CAPITALIZE = booleanPreferencesKey("kb_auto_capitalize")
+        val KB_COMPACT_PERSIAN_ROW = booleanPreferencesKey("kb_compact_persian_row")
+        val KB_HAPTIC_STRENGTH = stringPreferencesKey("kb_haptic_strength")
+        val KB_LONG_PRESS_DELAY_MS = intPreferencesKey("kb_long_press_delay_ms")
+        val KB_RECENT_EMOJIS = stringPreferencesKey("kb_recent_emojis")
         val CALENDAR_DISPLAY_MODE = stringPreferencesKey("calendar_display_mode")
         val SYSTEM_THEME_SYNC = booleanPreferencesKey("system_theme_sync")
         val SYSTEM_DAY_THEME = stringPreferencesKey("system_day_theme")
@@ -181,21 +222,229 @@ class SettingsRepository(private val context: Context) {
         val SETUP_WIZARD_DONE = booleanPreferencesKey("setup_wizard_done")
         val HOME_CLOCK_STYLE = stringPreferencesKey("home_clock_style")
         val LUNAR_DIAL_FACE = stringPreferencesKey("lunar_dial_face")
+        val LUNAR_DIAL_COMPLICATION = stringPreferencesKey("lunar_dial_complication")
+
+        val RUNTIME_KEYS: Set<Preferences.Key<*>> = setOf(
+            HAS_SEEDED,
+            AI_WIDGET_MIGRATED,
+            LONGEST_BREAK_MIN,
+            LAST_BREAK_MIN,
+            BREAK_STATS_DATE,
+            SCREEN_OFF_TS,
+            LAST_ACTIVE_TS,
+            WEATHER_CACHED_TEMP,
+            WEATHER_CACHED_MAX,
+            WEATHER_CACHED_MIN,
+            WEATHER_CACHED_HUMIDITY,
+            WEATHER_CACHED_CODE,
+            WEATHER_CACHED_TS,
+            STEP_BASELINE_DAY,
+            STEP_BASELINE_VALUE,
+            DETOX_STATS_DATE,
+            RESISTED_TODAY,
+            UNLOCKS_TODAY,
+            TOTAL_RESISTED,
+            RECENT_APPS_RAW
+        )
+
+        val IME_OWNED_KEYS: Set<Preferences.Key<*>> = setOf(
+            KB_DEFAULT_LANG,
+            KB_SHOW_NUMBER_ROW,
+            KB_PERSIAN_DIGITS,
+            KB_HEIGHT_PRESET,
+            KB_SOUND_ENABLED,
+            KB_HAPTICS_ENABLED,
+            KB_SHOW_DOT_BACKDROP,
+            KB_AUTO_CAPITALIZE,
+            KB_COMPACT_PERSIAN_ROW,
+            KB_HAPTIC_STRENGTH,
+            KB_LONG_PRESS_DELAY_MS,
+            KB_RECENT_EMOJIS
+        )
+
+        val IME_MIRROR_KEYS: Set<Preferences.Key<*>> = setOf(
+            THEME_ID,
+            BODY_FONT,
+            DISPLAY_CONTRAST,
+            DOT_GRID_DENSITY,
+            LITE_PERFORMANCE_MODE,
+            SYSTEM_THEME_SYNC,
+            SYSTEM_DAY_THEME,
+            SYSTEM_NIGHT_THEME,
+            WORK_PROFILE_ENABLED,
+            WORK_START_MIN,
+            WORK_END_MIN,
+            WORK_THEME,
+            NIGHT_DETOX_ENABLED,
+            NIGHT_START_MIN,
+            NIGHT_END_MIN,
+            NIGHT_THEME
+        )
     }
 
-    val settingsFlow: Flow<LauncherSettings> = context.launcherDataStore.data.map { prefs ->
-        val pinnedRaw = prefs[Keys.PINNED_ORDERED].orEmpty()
+    /**
+     * One-time transparent migration from the legacy monolithic `moonmark_launcher_prefs` file
+     * into the 3 partitioned stores (`launcher_config`, `runtime_state`, `ime_prefs`).
+     */
+    suspend fun ensureMigrated() {
+        if (configStore.data.first()[Keys.MIGRATED_SPLIT_V2] == true) return
+        splitMigrationMutex.withLock {
+            if (configStore.data.first()[Keys.MIGRATED_SPLIT_V2] == true) return
+            val legacy = legacyStore?.data?.first()
+            if (legacy != null && legacy.asMap().isNotEmpty()) {
+                val map = legacy.asMap()
+                configStore.edit { dst ->
+                    for ((key, value) in map) {
+                        if (key !in Keys.RUNTIME_KEYS && key !in Keys.IME_OWNED_KEYS) {
+                            copyPreferenceIfMissing(dst, key, value)
+                        }
+                    }
+                    dst[Keys.MIGRATED_SPLIT_V2] = true
+                }
+                runtimeStore.edit { dst ->
+                    for ((key, value) in map) {
+                        if (key in Keys.RUNTIME_KEYS) {
+                            copyPreferenceIfMissing(dst, key, value)
+                        }
+                    }
+                }
+                imeStore.edit { dst ->
+                    for ((key, value) in map) {
+                        if (key in Keys.IME_OWNED_KEYS || key in Keys.IME_MIRROR_KEYS) {
+                            copyPreferenceIfMissing(dst, key, value)
+                        }
+                    }
+                }
+            } else {
+                configStore.edit { it[Keys.MIGRATED_SPLIT_V2] = true }
+            }
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun copyPreferenceIfMissing(
+        dst: MutablePreferences,
+        key: Preferences.Key<*>,
+        value: Any
+    ) {
+        val typed = key as Preferences.Key<Any>
+        if (!dst.contains(typed)) {
+            dst[typed] = value
+        }
+    }
+
+    /**
+     * Full launcher settings stream combining partitioned config, runtime, and IME stores.
+     */
+    val settingsFlow: Flow<LauncherSettings> = flow {
+        ensureMigrated()
+        emitAll(
+            combine(
+                configStore.data,
+                runtimeStore.data,
+                imeStore.data
+            ) { cfg, rt, ime ->
+                buildLauncherSettings(cfg, rt, ime)
+            }
+        )
+    }
+
+    /**
+     * Lean stream for [dev.moonmark.launcher.wallpaper.MoonmarkWallpaperService]:
+     * observes ONLY [configStore], so high-churn runtime writes (app launches, steps, weather cache,
+     * keyboard recent emojis) never wake the live wallpaper service.
+     */
+    val wallpaperSettingsFlow: Flow<LauncherSettings> = flow {
+        ensureMigrated()
+        emitAll(
+            configStore.data.map { cfg ->
+                LauncherSettings(
+                    themeId = enumOrDefault(cfg[Keys.THEME_ID], LauncherThemeId.OBSIDIAN_DOT),
+                    displayFont = enumOrDefault(cfg[Keys.DISPLAY_FONT], PixelFontChoice.DOTO),
+                    displayContrast = enumOrDefault(cfg[Keys.DISPLAY_CONTRAST], DisplayContrastPreset.STANDARD),
+                    dotGridDensity = enumOrDefault(cfg[Keys.DOT_GRID_DENSITY], DotGridDensity.NORMAL),
+                    litePerformanceMode = cfg[Keys.LITE_PERFORMANCE_MODE] ?: defaultLiteMode,
+                    wallpaperStyle = enumOrDefault(cfg[Keys.WALLPAPER_STYLE], WallpaperStyle.GLYPH_RINGS),
+                    wallpaperShowFrameMarks = cfg[Keys.WALLPAPER_FRAME_MARKS] ?: true,
+                    wallpaperInteractiveRipples = cfg[Keys.WALLPAPER_RIPPLES] ?: true,
+                    workProfileEnabled = cfg[Keys.WORK_PROFILE_ENABLED] ?: false,
+                    workStartMinute = cfg[Keys.WORK_START_MIN] ?: (9 * 60),
+                    workEndMinute = cfg[Keys.WORK_END_MIN] ?: (17 * 60),
+                    workThemeId = enumOrDefault(cfg[Keys.WORK_THEME], LauncherThemeId.PAPER_EINK),
+                    nightDetoxEnabled = cfg[Keys.NIGHT_DETOX_ENABLED] ?: false,
+                    nightDetoxStartMinute = cfg[Keys.NIGHT_START_MIN] ?: (22 * 60 + 30),
+                    nightDetoxEndMinute = cfg[Keys.NIGHT_END_MIN] ?: (7 * 60),
+                    nightDetoxThemeId = enumOrDefault(cfg[Keys.NIGHT_THEME], LauncherThemeId.AMBER_CRT),
+                    systemThemeSyncEnabled = cfg[Keys.SYSTEM_THEME_SYNC] ?: false,
+                    systemDayThemeId = enumOrDefault(cfg[Keys.SYSTEM_DAY_THEME], LauncherThemeId.PAPER_EINK),
+                    systemNightThemeId = enumOrDefault(cfg[Keys.SYSTEM_NIGHT_THEME], LauncherThemeId.OBSIDIAN_DOT)
+                )
+            }.distinctUntilChanged()
+        )
+    }
+
+    /**
+     * Lean stream for [dev.moonmark.launcher.keyboard.MoonmarkInputMethodService]:
+     * observes ONLY [imeStore], so launcher app launches, widget ticks, and runtime stats
+     * never wake or redraw the system keyboard.
+     */
+    val imeSettingsFlow: Flow<LauncherSettings> = flow {
+        ensureMigrated()
+        emitAll(
+            imeStore.data.map { ime ->
+                val hapticsEnabled = ime[Keys.KB_HAPTICS_ENABLED] ?: true
+                val defaultStrength = if (hapticsEnabled) KeyboardHapticStrength.TICK else KeyboardHapticStrength.OFF
+                LauncherSettings(
+                    themeId = enumOrDefault(ime[Keys.THEME_ID], LauncherThemeId.OBSIDIAN_DOT),
+                    bodyFont = enumOrDefault(ime[Keys.BODY_FONT], PixelFontChoice.DEPARTURE_MONO),
+                    displayContrast = enumOrDefault(ime[Keys.DISPLAY_CONTRAST], DisplayContrastPreset.STANDARD),
+                    dotGridDensity = enumOrDefault(ime[Keys.DOT_GRID_DENSITY], DotGridDensity.NORMAL),
+                    litePerformanceMode = ime[Keys.LITE_PERFORMANCE_MODE] ?: defaultLiteMode,
+                    workProfileEnabled = ime[Keys.WORK_PROFILE_ENABLED] ?: false,
+                    workStartMinute = ime[Keys.WORK_START_MIN] ?: (9 * 60),
+                    workEndMinute = ime[Keys.WORK_END_MIN] ?: (17 * 60),
+                    workThemeId = enumOrDefault(ime[Keys.WORK_THEME], LauncherThemeId.PAPER_EINK),
+                    nightDetoxEnabled = ime[Keys.NIGHT_DETOX_ENABLED] ?: false,
+                    nightDetoxStartMinute = ime[Keys.NIGHT_START_MIN] ?: (22 * 60 + 30),
+                    nightDetoxEndMinute = ime[Keys.NIGHT_END_MIN] ?: (7 * 60),
+                    nightDetoxThemeId = enumOrDefault(ime[Keys.NIGHT_THEME], LauncherThemeId.AMBER_CRT),
+                    systemThemeSyncEnabled = ime[Keys.SYSTEM_THEME_SYNC] ?: false,
+                    systemDayThemeId = enumOrDefault(ime[Keys.SYSTEM_DAY_THEME], LauncherThemeId.PAPER_EINK),
+                    systemNightThemeId = enumOrDefault(ime[Keys.SYSTEM_NIGHT_THEME], LauncherThemeId.OBSIDIAN_DOT),
+                    keyboardDefaultLanguage = enumOrDefault(ime[Keys.KB_DEFAULT_LANG], KeyboardLanguage.EN),
+                    keyboardShowNumberRow = ime[Keys.KB_SHOW_NUMBER_ROW] ?: true,
+                    keyboardPersianDigits = ime[Keys.KB_PERSIAN_DIGITS] ?: true,
+                    keyboardHeightPreset = enumOrDefault(ime[Keys.KB_HEIGHT_PRESET], KeyboardHeightPreset.STANDARD),
+                    keyboardSoundEnabled = ime[Keys.KB_SOUND_ENABLED] ?: true,
+                    keyboardHapticsEnabled = hapticsEnabled,
+                    keyboardShowDotBackdrop = ime[Keys.KB_SHOW_DOT_BACKDROP] ?: true,
+                    keyboardAutoCapitalize = ime[Keys.KB_AUTO_CAPITALIZE] ?: true,
+                    keyboardCompactPersianRow = ime[Keys.KB_COMPACT_PERSIAN_ROW] ?: false,
+                    keyboardHapticStrength = enumOrDefault(ime[Keys.KB_HAPTIC_STRENGTH], defaultStrength),
+                    keyboardLongPressDelayMs = (ime[Keys.KB_LONG_PRESS_DELAY_MS] ?: 360).coerceIn(200, 600),
+                    keyboardRecentEmojis = parseRecentEmojis(ime[Keys.KB_RECENT_EMOJIS])
+                )
+            }.distinctUntilChanged()
+        )
+    }
+
+    private fun buildLauncherSettings(
+        cfg: Preferences,
+        rt: Preferences,
+        ime: Preferences
+    ): LauncherSettings {
+        val pinnedRaw = cfg[Keys.PINNED_ORDERED].orEmpty()
         val pinned = if (pinnedRaw.isBlank()) {
             emptyList()
         } else {
             pinnedRaw.split("\n").filter { it.isNotBlank() }
         }
-        val checklist = readChecklist(prefs)
-        val habits = readHabits(prefs)
-        val enabledWidgets = readEnabledWidgets(prefs)
-        val legacyWidgetId = prefs[Keys.HOSTED_WIDGET_ID] ?: -1
-        val legacyWidgetLabel = prefs[Keys.HOSTED_WIDGET_LABEL].orEmpty()
-        val parsedHostedWidgets = HostedWidgetSlotCodec.decode(prefs[Keys.HOSTED_WIDGETS_RAW].orEmpty())
+        val checklist = readChecklist(cfg)
+        val habits = readHabits(cfg)
+        val enabledWidgets = readEnabledWidgets(cfg)
+        val legacyWidgetId = cfg[Keys.HOSTED_WIDGET_ID] ?: -1
+        val legacyWidgetLabel = cfg[Keys.HOSTED_WIDGET_LABEL].orEmpty()
+        val parsedHostedWidgets = HostedWidgetSlotCodec.decode(cfg[Keys.HOSTED_WIDGETS_RAW].orEmpty())
             .ifEmpty {
                 if (legacyWidgetId >= 0) {
                     listOf(HostedWidgetSlot(legacyWidgetId, legacyWidgetLabel.ifBlank { "ANDROID WIDGET" }))
@@ -203,149 +452,160 @@ class SettingsRepository(private val context: Context) {
                     emptyList()
                 }
             }
-        val recentApps = prefs[Keys.RECENT_APPS_RAW].orEmpty()
+        val recentApps = rt[Keys.RECENT_APPS_RAW].orEmpty()
             .split("\n").filter { it.isNotBlank() }.take(12)
-        val hasSeeded = prefs[Keys.HAS_SEEDED] ?: false
+        val hasSeeded = rt[Keys.HAS_SEEDED] ?: false
+        val kbHapticsEnabled = ime[Keys.KB_HAPTICS_ENABLED] ?: true
+        val defaultStrength = if (kbHapticsEnabled) KeyboardHapticStrength.TICK else KeyboardHapticStrength.OFF
 
-        LauncherSettings(
-            themeId = enumOrDefault(prefs[Keys.THEME_ID], LauncherThemeId.OBSIDIAN_DOT),
-            displayFont = enumOrDefault(prefs[Keys.DISPLAY_FONT], PixelFontChoice.DOTO),
-            bodyFont = enumOrDefault(prefs[Keys.BODY_FONT], PixelFontChoice.DEPARTURE_MONO),
-            iconStyle = enumOrDefault(prefs[Keys.ICON_STYLE], LauncherIconStyle.MONOCHROME),
-            pixelIconGridSize = (prefs[Keys.PIXEL_GRID_SIZE] ?: 18).coerceIn(12, 24),
-            essentialsColumns = (prefs[Keys.ESSENTIALS_COLUMNS] ?: 4).coerceIn(3, 5),
-            displayContrast = enumOrDefault(prefs[Keys.DISPLAY_CONTRAST], DisplayContrastPreset.STANDARD),
-            dotGridDensity = enumOrDefault(prefs[Keys.DOT_GRID_DENSITY], DotGridDensity.NORMAL),
-            customAppGlyphs = AppAliasCodec.decode(prefs[Keys.CUSTOM_APP_GLYPHS].orEmpty()),
-            homeLayoutMode = enumOrDefault(prefs[Keys.HOME_LAYOUT], HomeLayoutMode.ESSENTIALS_GRID),
+        return LauncherSettings(
+            themeId = enumOrDefault(cfg[Keys.THEME_ID], LauncherThemeId.OBSIDIAN_DOT),
+            displayFont = enumOrDefault(cfg[Keys.DISPLAY_FONT], PixelFontChoice.DOTO),
+            bodyFont = enumOrDefault(cfg[Keys.BODY_FONT], PixelFontChoice.DEPARTURE_MONO),
+            iconStyle = enumOrDefault(cfg[Keys.ICON_STYLE], LauncherIconStyle.MONOCHROME),
+            pixelIconGridSize = (cfg[Keys.PIXEL_GRID_SIZE] ?: 18).coerceIn(12, 24),
+            essentialsColumns = (cfg[Keys.ESSENTIALS_COLUMNS] ?: 4).coerceIn(3, 5),
+            displayContrast = enumOrDefault(cfg[Keys.DISPLAY_CONTRAST], DisplayContrastPreset.STANDARD),
+            dotGridDensity = enumOrDefault(cfg[Keys.DOT_GRID_DENSITY], DotGridDensity.NORMAL),
+            customAppGlyphs = AppAliasCodec.decode(cfg[Keys.CUSTOM_APP_GLYPHS].orEmpty()),
+            homeLayoutMode = enumOrDefault(cfg[Keys.HOME_LAYOUT], HomeLayoutMode.ESSENTIALS_GRID),
             pinnedComponents = pinned,
-            guardedComponents = prefs[Keys.GUARDED_SET].orEmpty(),
-            hiddenComponents = prefs[Keys.HIDDEN_SET].orEmpty(),
-            vaultedComponents = prefs[Keys.VAULTED_SET].orEmpty(),
-            vaultPinHash = prefs[Keys.VAULT_PIN].orEmpty(),
-            folders = HomeFolderCodec.decode(prefs[Keys.FOLDERS_RAW].orEmpty()),
-            appAliases = AppAliasCodec.decode(prefs[Keys.APP_ALIASES_RAW].orEmpty()),
-            showNotificationDots = prefs[Keys.SHOW_NOTIF_DOTS] ?: true,
-            hostedAppWidgetId = prefs[Keys.HOSTED_WIDGET_ID] ?: -1,
-            hostedAppWidgetLabel = prefs[Keys.HOSTED_WIDGET_LABEL].orEmpty(),
-            frictionMode = enumOrDefault(prefs[Keys.FRICTION_MODE], FrictionMode.SELECTED_ONLY),
-            frictionCodeLength = (prefs[Keys.FRICTION_LENGTH] ?: 4).coerceIn(4, 8),
-            frictionCooldownSeconds = (prefs[Keys.FRICTION_COOLDOWN] ?: 0).coerceIn(0, 10),
-            intentBudgetEnabled = prefs[Keys.INTENT_BUDGET_ENABLED] ?: true,
-            defaultBudgetMinutes = prefs[Keys.DEFAULT_BUDGET_MIN] ?: 5,
-            detoxStatsDateIso = prefs[Keys.DETOX_STATS_DATE].orEmpty(),
+            guardedComponents = cfg[Keys.GUARDED_SET].orEmpty(),
+            hiddenComponents = cfg[Keys.HIDDEN_SET].orEmpty(),
+            vaultedComponents = cfg[Keys.VAULTED_SET].orEmpty(),
+            vaultPinHash = cfg[Keys.VAULT_PIN].orEmpty(),
+            folders = HomeFolderCodec.decode(cfg[Keys.FOLDERS_RAW].orEmpty()),
+            appAliases = AppAliasCodec.decode(cfg[Keys.APP_ALIASES_RAW].orEmpty()),
+            showNotificationDots = cfg[Keys.SHOW_NOTIF_DOTS] ?: true,
+            hostedAppWidgetId = cfg[Keys.HOSTED_WIDGET_ID] ?: -1,
+            hostedAppWidgetLabel = cfg[Keys.HOSTED_WIDGET_LABEL].orEmpty(),
+            frictionMode = enumOrDefault(cfg[Keys.FRICTION_MODE], FrictionMode.SELECTED_ONLY),
+            frictionCodeLength = (cfg[Keys.FRICTION_LENGTH] ?: 4).coerceIn(4, 8),
+            frictionCooldownSeconds = (cfg[Keys.FRICTION_COOLDOWN] ?: 0).coerceIn(0, 10),
+            intentBudgetEnabled = cfg[Keys.INTENT_BUDGET_ENABLED] ?: true,
+            defaultBudgetMinutes = cfg[Keys.DEFAULT_BUDGET_MIN] ?: 5,
+            detoxStatsDateIso = rt[Keys.DETOX_STATS_DATE].orEmpty(),
             impulsesResistedToday = DetoxStatsLogic.effectiveTodayCount(
-                prefs[Keys.DETOX_STATS_DATE].orEmpty(),
-                prefs[Keys.RESISTED_TODAY] ?: 0,
+                rt[Keys.DETOX_STATS_DATE].orEmpty(),
+                rt[Keys.RESISTED_TODAY] ?: 0,
                 LocalDate.now()
             ),
             frictionUnlocksToday = DetoxStatsLogic.effectiveTodayCount(
-                prefs[Keys.DETOX_STATS_DATE].orEmpty(),
-                prefs[Keys.UNLOCKS_TODAY] ?: 0,
+                rt[Keys.DETOX_STATS_DATE].orEmpty(),
+                rt[Keys.UNLOCKS_TODAY] ?: 0,
                 LocalDate.now()
             ),
-            totalImpulsesResisted = prefs[Keys.TOTAL_RESISTED] ?: 0,
-            workProfileEnabled = prefs[Keys.WORK_PROFILE_ENABLED] ?: false,
-            workStartMinute = prefs[Keys.WORK_START_MIN] ?: (9 * 60),
-            workEndMinute = prefs[Keys.WORK_END_MIN] ?: (17 * 60),
-            workThemeId = enumOrDefault(prefs[Keys.WORK_THEME], LauncherThemeId.PAPER_EINK),
-            nightDetoxEnabled = prefs[Keys.NIGHT_DETOX_ENABLED] ?: false,
-            nightDetoxStartMinute = prefs[Keys.NIGHT_START_MIN] ?: (22 * 60 + 30),
-            nightDetoxEndMinute = prefs[Keys.NIGHT_END_MIN] ?: (7 * 60),
-            nightDetoxThemeId = enumOrDefault(prefs[Keys.NIGHT_THEME], LauncherThemeId.AMBER_CRT),
-            use24HourClock = prefs[Keys.USE_24H] ?: true,
-            showClockWidget = prefs[Keys.SHOW_CLOCK] ?: true,
-            showTelemetryWidget = prefs[Keys.SHOW_TELEMETRY] ?: true,
-            showWidgetBay = prefs[Keys.SHOW_WIDGET_BAY] ?: true,
+            totalImpulsesResisted = rt[Keys.TOTAL_RESISTED] ?: 0,
+            workProfileEnabled = cfg[Keys.WORK_PROFILE_ENABLED] ?: false,
+            workStartMinute = cfg[Keys.WORK_START_MIN] ?: (9 * 60),
+            workEndMinute = cfg[Keys.WORK_END_MIN] ?: (17 * 60),
+            workThemeId = enumOrDefault(cfg[Keys.WORK_THEME], LauncherThemeId.PAPER_EINK),
+            nightDetoxEnabled = cfg[Keys.NIGHT_DETOX_ENABLED] ?: false,
+            nightDetoxStartMinute = cfg[Keys.NIGHT_START_MIN] ?: (22 * 60 + 30),
+            nightDetoxEndMinute = cfg[Keys.NIGHT_END_MIN] ?: (7 * 60),
+            nightDetoxThemeId = enumOrDefault(cfg[Keys.NIGHT_THEME], LauncherThemeId.AMBER_CRT),
+            use24HourClock = cfg[Keys.USE_24H] ?: true,
+            showClockWidget = cfg[Keys.SHOW_CLOCK] ?: true,
+            showTelemetryWidget = cfg[Keys.SHOW_TELEMETRY] ?: true,
+            showWidgetBay = cfg[Keys.SHOW_WIDGET_BAY] ?: true,
             enabledWidgets = enabledWidgets,
             showMediaWidget = HomeWidgetType.MEDIA_DECK in enabledWidgets,
             showChecklistWidget = HomeWidgetType.CHECKLIST in enabledWidgets,
-            showPixelGridOverlay = prefs[Keys.SHOW_GRID_OVERLAY] ?: true,
-            autoFocusSearchInDrawer = prefs[Keys.AUTO_FOCUS_SEARCH] ?: false,
-            autoLaunchSingleMatch = prefs[Keys.AUTO_LAUNCH_SINGLE] ?: false,
-            swipeDownAction = enumOrDefault(prefs[Keys.SWIPE_DOWN], GestureAction.OPEN_SEARCH),
-            doubleTapAction = enumOrDefault(prefs[Keys.DOUBLE_TAP], GestureAction.TOGGLE_THEME),
-            swipeLeftAction = enumOrDefault(prefs[Keys.SWIPE_LEFT], GestureAction.OPEN_CAMERA),
-            swipeRightAction = enumOrDefault(prefs[Keys.SWIPE_RIGHT], GestureAction.OPEN_DIALER),
-            hapticsEnabled = prefs[Keys.HAPTICS] ?: true,
-            retroSoundsEnabled = prefs[Keys.RETRO_SOUNDS] ?: true,
-            litePerformanceMode = prefs[Keys.LITE_PERFORMANCE_MODE] ?: defaultLiteMode,
-            weatherCity = prefs[Keys.WEATHER_CITY] ?: "LONDON",
-            weatherLatitude = prefs[Keys.WEATHER_LAT] ?: 51.5072,
-            weatherLongitude = prefs[Keys.WEATHER_LON] ?: -0.1276,
-            weatherUseFahrenheit = prefs[Keys.WEATHER_FAHRENHEIT] ?: false,
-            worldClockZoneId = prefs[Keys.WORLD_CLOCK_ZONE] ?: "America/New_York",
-            worldClockCode = prefs[Keys.WORLD_CLOCK_CODE] ?: "NYC",
+            showPixelGridOverlay = cfg[Keys.SHOW_GRID_OVERLAY] ?: true,
+            autoFocusSearchInDrawer = cfg[Keys.AUTO_FOCUS_SEARCH] ?: false,
+            autoLaunchSingleMatch = cfg[Keys.AUTO_LAUNCH_SINGLE] ?: false,
+            swipeDownAction = enumOrDefault(cfg[Keys.SWIPE_DOWN], GestureAction.OPEN_SEARCH),
+            doubleTapAction = enumOrDefault(cfg[Keys.DOUBLE_TAP], GestureAction.TOGGLE_THEME),
+            swipeLeftAction = enumOrDefault(cfg[Keys.SWIPE_LEFT], GestureAction.OPEN_CAMERA),
+            swipeRightAction = enumOrDefault(cfg[Keys.SWIPE_RIGHT], GestureAction.OPEN_DIALER),
+            hapticsEnabled = cfg[Keys.HAPTICS] ?: true,
+            retroSoundsEnabled = cfg[Keys.RETRO_SOUNDS] ?: true,
+            litePerformanceMode = cfg[Keys.LITE_PERFORMANCE_MODE] ?: defaultLiteMode,
+            weatherCity = cfg[Keys.WEATHER_CITY] ?: "LONDON",
+            weatherLatitude = cfg[Keys.WEATHER_LAT] ?: 51.5072,
+            weatherLongitude = cfg[Keys.WEATHER_LON] ?: -0.1276,
+            weatherUseFahrenheit = cfg[Keys.WEATHER_FAHRENHEIT] ?: false,
+            worldClockZoneId = cfg[Keys.WORLD_CLOCK_ZONE] ?: "America/New_York",
+            worldClockCode = cfg[Keys.WORLD_CLOCK_CODE] ?: "NYC",
             habits = habits,
-            countdownTitle = prefs[Keys.COUNTDOWN_TITLE] ?: "EXPLORE MOONMARK",
-            countdownTargetIsoDate = prefs[Keys.COUNTDOWN_DATE] ?: LocalDate.now().plusDays(14).toString(),
-            dailyStepGoal = (prefs[Keys.STEP_GOAL] ?: 8000).coerceIn(1000, 50000),
-            focusMinutes = (prefs[Keys.FOCUS_MINUTES] ?: 25).coerceIn(5, 90),
-            focusLockEnabled = prefs[Keys.FOCUS_LOCK] ?: true,
-            hasSeededDefaults = prefs[Keys.HAS_SEEDED] ?: false,
+            countdownTitle = cfg[Keys.COUNTDOWN_TITLE] ?: "EXPLORE MOONMARK",
+            countdownTargetIsoDate = cfg[Keys.COUNTDOWN_DATE] ?: LocalDate.now().plusDays(14).toString(),
+            dailyStepGoal = (cfg[Keys.STEP_GOAL] ?: 8000).coerceIn(1000, 50000),
+            focusMinutes = (cfg[Keys.FOCUS_MINUTES] ?: 25).coerceIn(5, 90),
+            focusLockEnabled = cfg[Keys.FOCUS_LOCK] ?: true,
+            hasSeededDefaults = hasSeeded,
             longestBreakMinutes = BreakTrackerLogic.effectiveTodayMinutes(
-                storedDateIso = prefs[Keys.BREAK_STATS_DATE].orEmpty(),
-                minutes = prefs[Keys.LONGEST_BREAK_MIN] ?: 0L,
+                storedDateIso = rt[Keys.BREAK_STATS_DATE].orEmpty(),
+                minutes = rt[Keys.LONGEST_BREAK_MIN] ?: 0L,
                 todayIso = LocalDate.now().toString()
             ),
             lastBreakMinutes = BreakTrackerLogic.effectiveTodayMinutes(
-                storedDateIso = prefs[Keys.BREAK_STATS_DATE].orEmpty(),
-                minutes = prefs[Keys.LAST_BREAK_MIN] ?: 0L,
+                storedDateIso = rt[Keys.BREAK_STATS_DATE].orEmpty(),
+                minutes = rt[Keys.LAST_BREAK_MIN] ?: 0L,
                 todayIso = LocalDate.now().toString()
             ),
-            lastActiveTimestamp = prefs[Keys.LAST_ACTIVE_TS] ?: 0L,
+            lastActiveTimestamp = rt[Keys.LAST_ACTIVE_TS] ?: 0L,
             checklistItems = checklist,
-            aiServices = AiQuotaCodec.decode(prefs[Keys.AI_SERVICES_RAW].orEmpty()),
-            aiQuotaSyncUrl = prefs[Keys.AI_SYNC_URL].orEmpty(),
-            wallpaperStyle = enumOrDefault(prefs[Keys.WALLPAPER_STYLE], WallpaperStyle.GLYPH_RINGS),
-            homeBackdropMode = enumOrDefault(prefs[Keys.HOME_BACKDROP_MODE], HomeBackdropMode.CLASSIC_DOTS),
-            wallpaperShowFrameMarks = prefs[Keys.WALLPAPER_FRAME_MARKS] ?: true,
-            wallpaperInteractiveRipples = prefs[Keys.WALLPAPER_RIPPLES] ?: true,
-            wallpaperAutoSyncStatic = prefs[Keys.WALLPAPER_AUTO_SYNC_STATIC] ?: false,
-            keyboardDefaultLanguage = enumOrDefault(prefs[Keys.KB_DEFAULT_LANG], KeyboardLanguage.EN),
-            keyboardShowNumberRow = prefs[Keys.KB_SHOW_NUMBER_ROW] ?: true,
-            keyboardPersianDigits = prefs[Keys.KB_PERSIAN_DIGITS] ?: true,
-            keyboardHeightPreset = enumOrDefault(prefs[Keys.KB_HEIGHT_PRESET], KeyboardHeightPreset.STANDARD),
-            keyboardSoundEnabled = prefs[Keys.KB_SOUND_ENABLED] ?: true,
-            keyboardHapticsEnabled = prefs[Keys.KB_HAPTICS_ENABLED] ?: true,
-            keyboardShowDotBackdrop = prefs[Keys.KB_SHOW_DOT_BACKDROP] ?: true,
-            keyboardAutoCapitalize = prefs[Keys.KB_AUTO_CAPITALIZE] ?: true,
-            calendarDisplayMode = enumOrDefault(prefs[Keys.CALENDAR_DISPLAY_MODE], CalendarDisplayMode.GREGORIAN),
-            systemThemeSyncEnabled = prefs[Keys.SYSTEM_THEME_SYNC] ?: false,
-            systemDayThemeId = enumOrDefault(prefs[Keys.SYSTEM_DAY_THEME], LauncherThemeId.PAPER_EINK),
-            systemNightThemeId = enumOrDefault(prefs[Keys.SYSTEM_NIGHT_THEME], LauncherThemeId.OBSIDIAN_DOT),
-            preferNativeMonochromeIcons = prefs[Keys.PREFER_NATIVE_MONO] ?: true,
-            dynamicIconsEnabled = prefs[Keys.DYNAMIC_ICONS_ENABLED] ?: true,
-            selectedIconPackPackage = prefs[Keys.SELECTED_ICON_PACK].orEmpty(),
-            bottomDockMode = enumOrDefault(prefs[Keys.BOTTOM_DOCK_MODE], BottomDockMode.CLASSIC_BAR),
-            homePressAction = enumOrDefault(prefs[Keys.HOME_PRESS_ACTION], GestureAction.NONE),
+            aiServices = AiQuotaCodec.decode(cfg[Keys.AI_SERVICES_RAW].orEmpty()),
+            aiQuotaSyncUrl = cfg[Keys.AI_SYNC_URL].orEmpty(),
+            wallpaperStyle = enumOrDefault(cfg[Keys.WALLPAPER_STYLE], WallpaperStyle.GLYPH_RINGS),
+            homeBackdropMode = enumOrDefault(cfg[Keys.HOME_BACKDROP_MODE], HomeBackdropMode.CLASSIC_DOTS),
+            wallpaperShowFrameMarks = cfg[Keys.WALLPAPER_FRAME_MARKS] ?: true,
+            wallpaperInteractiveRipples = cfg[Keys.WALLPAPER_RIPPLES] ?: true,
+            wallpaperAutoSyncStatic = cfg[Keys.WALLPAPER_AUTO_SYNC_STATIC] ?: false,
+            homeWallpaperDimPercent = (cfg[Keys.HOME_WALLPAPER_DIM_PERCENT] ?: 0).coerceIn(0, 60),
+            keyboardDefaultLanguage = enumOrDefault(ime[Keys.KB_DEFAULT_LANG], KeyboardLanguage.EN),
+            keyboardShowNumberRow = ime[Keys.KB_SHOW_NUMBER_ROW] ?: true,
+            keyboardPersianDigits = ime[Keys.KB_PERSIAN_DIGITS] ?: true,
+            keyboardHeightPreset = enumOrDefault(ime[Keys.KB_HEIGHT_PRESET], KeyboardHeightPreset.STANDARD),
+            keyboardSoundEnabled = ime[Keys.KB_SOUND_ENABLED] ?: true,
+            keyboardHapticsEnabled = kbHapticsEnabled,
+            keyboardShowDotBackdrop = ime[Keys.KB_SHOW_DOT_BACKDROP] ?: true,
+            keyboardAutoCapitalize = ime[Keys.KB_AUTO_CAPITALIZE] ?: true,
+            keyboardCompactPersianRow = ime[Keys.KB_COMPACT_PERSIAN_ROW] ?: false,
+            keyboardHapticStrength = enumOrDefault(ime[Keys.KB_HAPTIC_STRENGTH], defaultStrength),
+            keyboardLongPressDelayMs = (ime[Keys.KB_LONG_PRESS_DELAY_MS] ?: 360).coerceIn(200, 600),
+            keyboardRecentEmojis = parseRecentEmojis(ime[Keys.KB_RECENT_EMOJIS]),
+            calendarDisplayMode = enumOrDefault(cfg[Keys.CALENDAR_DISPLAY_MODE], CalendarDisplayMode.GREGORIAN),
+            systemThemeSyncEnabled = cfg[Keys.SYSTEM_THEME_SYNC] ?: false,
+            systemDayThemeId = enumOrDefault(cfg[Keys.SYSTEM_DAY_THEME], LauncherThemeId.PAPER_EINK),
+            systemNightThemeId = enumOrDefault(cfg[Keys.SYSTEM_NIGHT_THEME], LauncherThemeId.OBSIDIAN_DOT),
+            preferNativeMonochromeIcons = cfg[Keys.PREFER_NATIVE_MONO] ?: true,
+            dynamicIconsEnabled = cfg[Keys.DYNAMIC_ICONS_ENABLED] ?: true,
+            selectedIconPackPackage = cfg[Keys.SELECTED_ICON_PACK].orEmpty(),
+            bottomDockMode = enumOrDefault(cfg[Keys.BOTTOM_DOCK_MODE], BottomDockMode.CLASSIC_BAR),
+            homePressAction = enumOrDefault(cfg[Keys.HOME_PRESS_ACTION], GestureAction.NONE),
             hostedWidgets = parsedHostedWidgets,
-            pinnedShortcuts = PinnedShortcutCodec.decode(prefs[Keys.PINNED_SHORTCUTS_RAW].orEmpty()),
+            pinnedShortcuts = PinnedShortcutCodec.decode(cfg[Keys.PINNED_SHORTCUTS_RAW].orEmpty()),
             recentAppKeys = recentApps,
-            hasCompletedSetupWizard = prefs[Keys.SETUP_WIZARD_DONE] ?: hasSeeded,
-            homeClockStyle = enumOrDefault(prefs[Keys.HOME_CLOCK_STYLE], HomeClockStyle.DIGITAL_MATRIX),
-            lunarDialFaceMode = enumOrDefault(prefs[Keys.LUNAR_DIAL_FACE], LunarDialFaceMode.INSTRUMENT)
+            hasCompletedSetupWizard = cfg[Keys.SETUP_WIZARD_DONE] ?: hasSeeded,
+            homeClockStyle = enumOrDefault(cfg[Keys.HOME_CLOCK_STYLE], HomeClockStyle.DIGITAL_MATRIX),
+            lunarDialFaceMode = enumOrDefault(cfg[Keys.LUNAR_DIAL_FACE], LunarDialFaceMode.INSTRUMENT),
+            lunarDialComplication = enumOrDefault(cfg[Keys.LUNAR_DIAL_COMPLICATION], LunarDialComplication.WEATHER)
         )
     }
 
     suspend fun readCachedWeather(): WeatherSnapshot? {
-        val prefs = context.launcherDataStore.data.first()
-        val ts = prefs[Keys.WEATHER_CACHED_TS] ?: 0L
+        ensureMigrated()
+        val rt = runtimeStore.data.first()
+        val cfg = configStore.data.first()
+        val ts = rt[Keys.WEATHER_CACHED_TS] ?: 0L
         if (ts <= 0L) return null
         return WeatherSnapshot(
-            cityName = prefs[Keys.WEATHER_CITY] ?: "LONDON",
-            tempCelsius = prefs[Keys.WEATHER_CACHED_TEMP] ?: 14.0,
-            tempMaxCelsius = prefs[Keys.WEATHER_CACHED_MAX] ?: 17.0,
-            tempMinCelsius = prefs[Keys.WEATHER_CACHED_MIN] ?: 9.0,
-            humidityPercent = prefs[Keys.WEATHER_CACHED_HUMIDITY] ?: 60,
-            weatherCode = prefs[Keys.WEATHER_CACHED_CODE] ?: 2,
+            cityName = cfg[Keys.WEATHER_CITY] ?: "LONDON",
+            tempCelsius = rt[Keys.WEATHER_CACHED_TEMP] ?: 14.0,
+            tempMaxCelsius = rt[Keys.WEATHER_CACHED_MAX] ?: 17.0,
+            tempMinCelsius = rt[Keys.WEATHER_CACHED_MIN] ?: 9.0,
+            humidityPercent = rt[Keys.WEATHER_CACHED_HUMIDITY] ?: 60,
+            weatherCode = rt[Keys.WEATHER_CACHED_CODE] ?: 2,
             updatedAtMs = ts,
             isLoaded = true
         )
     }
 
     suspend fun saveCachedWeather(snapshot: WeatherSnapshot) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        runtimeStore.edit { prefs ->
             prefs[Keys.WEATHER_CACHED_TEMP] = snapshot.tempCelsius
             prefs[Keys.WEATHER_CACHED_MAX] = snapshot.tempMaxCelsius
             prefs[Keys.WEATHER_CACHED_MIN] = snapshot.tempMinCelsius
@@ -356,36 +616,41 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setWeatherLocation(city: String, lat: Double, lon: Double) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        configStore.edit { prefs ->
             prefs[Keys.WEATHER_CITY] = city.trim().uppercase()
             prefs[Keys.WEATHER_LAT] = lat
             prefs[Keys.WEATHER_LON] = lon
-            prefs[Keys.WEATHER_CACHED_TS] = 0L
         }
+        runtimeStore.edit { it[Keys.WEATHER_CACHED_TS] = 0L }
     }
 
     suspend fun setWorldClock(code: String, zoneId: String) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        configStore.edit { prefs ->
             prefs[Keys.WORLD_CLOCK_CODE] = code.uppercase()
             prefs[Keys.WORLD_CLOCK_ZONE] = zoneId
         }
     }
 
     suspend fun setCountdown(title: String, targetIsoDate: String) {
+        ensureMigrated()
         val cleanTitle = title.trim().ifEmpty { "MILESTONE" }.uppercase()
-        context.launcherDataStore.edit { prefs ->
+        configStore.edit { prefs ->
             prefs[Keys.COUNTDOWN_TITLE] = cleanTitle
             prefs[Keys.COUNTDOWN_DATE] = targetIsoDate
         }
     }
 
     suspend fun setStepGoal(goal: Int) {
-        context.launcherDataStore.edit { it[Keys.STEP_GOAL] = goal.coerceIn(1000, 50000) }
+        ensureMigrated()
+        configStore.edit { it[Keys.STEP_GOAL] = goal.coerceIn(1000, 50000) }
     }
 
     suspend fun readOrUpdateStepBaseline(todayIso: String, rawSensorSteps: Int): Int {
+        ensureMigrated()
         var baseline = rawSensorSteps
-        context.launcherDataStore.edit { prefs ->
+        runtimeStore.edit { prefs ->
             val savedDay = prefs[Keys.STEP_BASELINE_DAY]
             val savedVal = prefs[Keys.STEP_BASELINE_VALUE]
             if (savedDay == todayIso && savedVal != null && rawSensorSteps >= savedVal) {
@@ -400,11 +665,13 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setFocusMinutes(minutes: Int) {
-        context.launcherDataStore.edit { it[Keys.FOCUS_MINUTES] = minutes.coerceIn(5, 90) }
+        ensureMigrated()
+        configStore.edit { it[Keys.FOCUS_MINUTES] = minutes.coerceIn(5, 90) }
     }
 
     suspend fun toggleWidgetEnabled(widget: HomeWidgetType) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        configStore.edit { prefs ->
             val current = readEnabledWidgets(prefs).toMutableList()
             if (widget in current) {
                 if (current.size > 1) current.remove(widget)
@@ -416,7 +683,8 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun moveWidget(widget: HomeWidgetType, delta: Int) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        configStore.edit { prefs ->
             val current = readEnabledWidgets(prefs).toMutableList()
             val idx = current.indexOf(widget)
             if (idx < 0) return@edit
@@ -431,9 +699,10 @@ class SettingsRepository(private val context: Context) {
     // --- Habits CRUD ---
 
     suspend fun addHabit(title: String) {
+        ensureMigrated()
         val clean = title.trim().uppercase()
         if (clean.isEmpty()) return
-        context.launcherDataStore.edit { prefs ->
+        configStore.edit { prefs ->
             val current = readHabits(prefs).toMutableList()
             current.add(
                 0,
@@ -449,8 +718,19 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
+    suspend fun restoreHabit(item: HabitItem) {
+        ensureMigrated()
+        configStore.edit { prefs ->
+            val current = readHabits(prefs).filterNot { it.id == item.id }.toMutableList()
+            current.add(0, item)
+            prefs[Keys.HABITS_RAW] = HabitCodec.encode(current.take(10))
+            prefs[Keys.HABITS_INITIALIZED] = true
+        }
+    }
+
     suspend fun toggleHabitToday(id: String, today: LocalDate = LocalDate.now()) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        configStore.edit { prefs ->
             val updated = readHabits(prefs).map { item ->
                 if (item.id == id) HabitLogic.toggleDate(item, today) else item
             }
@@ -459,38 +739,51 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
-    suspend fun removeHabit(id: String) {
-        context.launcherDataStore.edit { prefs ->
-            val updated = readHabits(prefs).filterNot { it.id == id }
+    suspend fun removeHabit(id: String): HabitItem? {
+        ensureMigrated()
+        var removed: HabitItem? = null
+        configStore.edit { prefs ->
+            val existing = readHabits(prefs)
+            removed = existing.firstOrNull { it.id == id }
+            val updated = existing.filterNot { it.id == id }
             prefs[Keys.HABITS_RAW] = HabitCodec.encode(updated)
             prefs[Keys.HABITS_INITIALIZED] = true
         }
+        return removed
     }
 
     // --- Core Settings ---
 
     suspend fun setTheme(themeId: LauncherThemeId) {
-        context.launcherDataStore.edit { it[Keys.THEME_ID] = themeId.name }
+        ensureMigrated()
+        configStore.edit { it[Keys.THEME_ID] = themeId.name }
+        imeStore.edit { it[Keys.THEME_ID] = themeId.name }
     }
 
     suspend fun setDisplayFont(choice: PixelFontChoice) {
-        context.launcherDataStore.edit { it[Keys.DISPLAY_FONT] = choice.name }
+        ensureMigrated()
+        configStore.edit { it[Keys.DISPLAY_FONT] = choice.name }
     }
 
     suspend fun setBodyFont(choice: PixelFontChoice) {
-        context.launcherDataStore.edit { it[Keys.BODY_FONT] = choice.name }
+        ensureMigrated()
+        configStore.edit { it[Keys.BODY_FONT] = choice.name }
+        imeStore.edit { it[Keys.BODY_FONT] = choice.name }
     }
 
     suspend fun setIconStyle(style: LauncherIconStyle) {
-        context.launcherDataStore.edit { it[Keys.ICON_STYLE] = style.name }
+        ensureMigrated()
+        configStore.edit { it[Keys.ICON_STYLE] = style.name }
     }
 
     suspend fun setHomeLayoutMode(mode: HomeLayoutMode) {
-        context.launcherDataStore.edit { it[Keys.HOME_LAYOUT] = mode.name }
+        ensureMigrated()
+        configStore.edit { it[Keys.HOME_LAYOUT] = mode.name }
     }
 
     suspend fun toggleHomeLayoutMode() {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        configStore.edit { prefs ->
             val current = enumOrDefault(prefs[Keys.HOME_LAYOUT], HomeLayoutMode.ESSENTIALS_GRID)
             val next = if (current == HomeLayoutMode.ESSENTIALS_GRID) {
                 HomeLayoutMode.ESSENTIALS_LIST
@@ -502,17 +795,22 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun seedDefaultsIfNeeded(defaultPinned: List<String>) {
-        context.launcherDataStore.edit { prefs ->
-            if (prefs[Keys.HAS_SEEDED] == true) return@edit
-            prefs[Keys.PINNED_ORDERED] = defaultPinned
-                .take(LauncherSettings.MAX_PINNED_WITH_WIDGETS)
-                .joinToString("\n")
-            prefs[Keys.HAS_SEEDED] = true
+        ensureMigrated()
+        val alreadySeeded = runtimeStore.data.first()[Keys.HAS_SEEDED] == true
+        if (alreadySeeded) return
+        configStore.edit { prefs ->
+            if (prefs[Keys.PINNED_ORDERED].isNullOrBlank()) {
+                prefs[Keys.PINNED_ORDERED] = defaultPinned
+                    .take(LauncherSettings.MAX_PINNED_WITH_WIDGETS)
+                    .joinToString("\n")
+            }
         }
+        runtimeStore.edit { it[Keys.HAS_SEEDED] = true }
     }
 
     suspend fun togglePinned(componentKey: String) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        configStore.edit { prefs ->
             val showBay = prefs[Keys.SHOW_WIDGET_BAY] ?: true
             val maxCap = if (showBay) {
                 LauncherSettings.MAX_PINNED_WITH_WIDGETS
@@ -535,7 +833,8 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun movePinnedApp(componentKey: String, delta: Int) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        configStore.edit { prefs ->
             val list = prefs[Keys.PINNED_ORDERED]
                 .orEmpty()
                 .split("\n")
@@ -553,9 +852,10 @@ class SettingsRepository(private val context: Context) {
         initialKeys: List<String> = emptyList(),
         isEnlarged: Boolean = true
     ): HomeFolder? {
+        ensureMigrated()
         val clean = title.trim().ifEmpty { "FOLDER" }.uppercase()
         var created: HomeFolder? = null
-        context.launcherDataStore.edit { prefs ->
+        configStore.edit { prefs ->
             val current = HomeFolderCodec.decode(prefs[Keys.FOLDERS_RAW].orEmpty()).toMutableList()
             if (current.size >= LauncherSettings.MAX_FOLDERS) return@edit
             val folder = HomeFolder(
@@ -573,7 +873,8 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun updateFolder(folder: HomeFolder) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        configStore.edit { prefs ->
             val current = HomeFolderCodec.decode(prefs[Keys.FOLDERS_RAW].orEmpty())
             val updated = current.map { if (it.id == folder.id) folder else it }
             prefs[Keys.FOLDERS_RAW] = HomeFolderCodec.encode(updated)
@@ -581,7 +882,8 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun toggleAppInFolder(folderId: String, componentKey: String) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        configStore.edit { prefs ->
             val current = HomeFolderCodec.decode(prefs[Keys.FOLDERS_RAW].orEmpty())
             val updated = current.map { folder ->
                 if (folder.id != folderId) {
@@ -597,7 +899,8 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun deleteFolder(folderId: String) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        configStore.edit { prefs ->
             val current = HomeFolderCodec.decode(prefs[Keys.FOLDERS_RAW].orEmpty())
             prefs[Keys.FOLDERS_RAW] = HomeFolderCodec.encode(current.filterNot { it.id == folderId })
         }
@@ -606,7 +909,8 @@ class SettingsRepository(private val context: Context) {
     // --- App Display Aliases ---
 
     suspend fun setAppAlias(componentKey: String, alias: String) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        configStore.edit { prefs ->
             val current = AppAliasCodec.decode(prefs[Keys.APP_ALIASES_RAW].orEmpty()).toMutableMap()
             val clean = alias.trim()
             if (clean.isEmpty()) {
@@ -621,12 +925,12 @@ class SettingsRepository(private val context: Context) {
     // --- Private Vault, Detox Stats & Scheduled Profiles ---
 
     suspend fun setVaulted(componentKey: String, vaulted: Boolean) {
+        ensureMigrated()
         val pkgName = componentKey.substringBefore('/')
-        context.launcherDataStore.edit { prefs ->
+        configStore.edit { prefs ->
             val current = prefs[Keys.VAULTED_SET].orEmpty().toMutableSet()
             if (vaulted) {
                 current.add(componentKey)
-                // Remove from pinned essentials, folders, pinned shortcuts, and recents so vaulted apps leave zero trace
                 val pinned = prefs[Keys.PINNED_ORDERED]
                     .orEmpty()
                     .split("\n")
@@ -638,29 +942,35 @@ class SettingsRepository(private val context: Context) {
                 val cleanedShortcuts = PinnedShortcutCodec.decode(prefs[Keys.PINNED_SHORTCUTS_RAW].orEmpty())
                     .filterNot { it.packageName == pkgName }
                 prefs[Keys.PINNED_SHORTCUTS_RAW] = PinnedShortcutCodec.encode(cleanedShortcuts)
-                val cleanedRecents = prefs[Keys.RECENT_APPS_RAW]
-                    .orEmpty()
-                    .split("\n")
-                    .filter { it.isNotBlank() && it != componentKey }
-                prefs[Keys.RECENT_APPS_RAW] = cleanedRecents.joinToString("\n")
             } else {
                 current.remove(componentKey)
             }
             prefs[Keys.VAULTED_SET] = current
         }
+        if (vaulted) {
+            runtimeStore.edit { prefs ->
+                val cleanedRecents = prefs[Keys.RECENT_APPS_RAW]
+                    .orEmpty()
+                    .split("\n")
+                    .filter { it.isNotBlank() && it != componentKey }
+                prefs[Keys.RECENT_APPS_RAW] = cleanedRecents.joinToString("\n")
+            }
+        }
     }
 
     suspend fun setVaultPin(pin: String) {
+        ensureMigrated()
         val clean = pin.filter { it in '0'..'9' }.take(4)
         if (!VaultPinSecurity.isValidPinFormat(clean)) return
         val hashed = withContext(Dispatchers.Default) { VaultPinSecurity.hashPin(clean) }
-        context.launcherDataStore.edit { it[Keys.VAULT_PIN] = hashed }
+        configStore.edit { it[Keys.VAULT_PIN] = hashed }
     }
 
     suspend fun migrateLegacyVaultPinIfNeeded(plaintextPin: String) {
+        ensureMigrated()
         if (!VaultPinSecurity.isValidPinFormat(plaintextPin)) return
         val hashed = withContext(Dispatchers.Default) { VaultPinSecurity.hashPin(plaintextPin) }
-        context.launcherDataStore.edit { prefs ->
+        configStore.edit { prefs ->
             val existing = prefs[Keys.VAULT_PIN].orEmpty()
             if (VaultPinSecurity.isLegacyPlaintext(existing) && VaultPinSecurity.verifyPin(plaintextPin, existing)) {
                 prefs[Keys.VAULT_PIN] = hashed
@@ -669,7 +979,8 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun recordImpulseResisted(today: LocalDate = LocalDate.now()) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        runtimeStore.edit { prefs ->
             val update = DetoxStatsLogic.recordResisted(
                 storedDateIso = prefs[Keys.DETOX_STATS_DATE].orEmpty(),
                 resistedToday = prefs[Keys.RESISTED_TODAY] ?: 0,
@@ -685,7 +996,8 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun recordFrictionUnlock(today: LocalDate = LocalDate.now()) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        runtimeStore.edit { prefs ->
             val update = DetoxStatsLogic.recordUnlock(
                 storedDateIso = prefs[Keys.DETOX_STATS_DATE].orEmpty(),
                 resistedToday = prefs[Keys.RESISTED_TODAY] ?: 0,
@@ -701,7 +1013,8 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setDefaultBudgetMinutes(minutes: Int) {
-        context.launcherDataStore.edit { it[Keys.DEFAULT_BUDGET_MIN] = minutes }
+        ensureMigrated()
+        configStore.edit { it[Keys.DEFAULT_BUDGET_MIN] = minutes }
     }
 
     suspend fun updateWorkProfile(
@@ -710,12 +1023,15 @@ class SettingsRepository(private val context: Context) {
         endMinute: Int? = null,
         themeId: LauncherThemeId? = null
     ) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        val apply: (MutablePreferences) -> Unit = { prefs ->
             enabled?.let { prefs[Keys.WORK_PROFILE_ENABLED] = it }
             startMinute?.let { prefs[Keys.WORK_START_MIN] = it.coerceIn(0, 1439) }
             endMinute?.let { prefs[Keys.WORK_END_MIN] = it.coerceIn(0, 1439) }
             themeId?.let { prefs[Keys.WORK_THEME] = it.name }
         }
+        configStore.edit(apply)
+        imeStore.edit(apply)
     }
 
     suspend fun updateNightDetoxProfile(
@@ -724,34 +1040,44 @@ class SettingsRepository(private val context: Context) {
         endMinute: Int? = null,
         themeId: LauncherThemeId? = null
     ) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        val apply: (MutablePreferences) -> Unit = { prefs ->
             enabled?.let { prefs[Keys.NIGHT_DETOX_ENABLED] = it }
             startMinute?.let { prefs[Keys.NIGHT_START_MIN] = it.coerceIn(0, 1439) }
             endMinute?.let { prefs[Keys.NIGHT_END_MIN] = it.coerceIn(0, 1439) }
             themeId?.let { prefs[Keys.NIGHT_THEME] = it.name }
         }
+        configStore.edit(apply)
+        imeStore.edit(apply)
     }
 
-    // --- Phase 4: Display Calibration, Custom Pixel Glyphs & JSON Backup Restore ---
+    // --- Display Calibration, Custom Pixel Glyphs & JSON Backup Restore ---
 
     suspend fun setPixelIconGridSize(size: Int) {
-        context.launcherDataStore.edit { it[Keys.PIXEL_GRID_SIZE] = size.coerceIn(12, 24) }
+        ensureMigrated()
+        configStore.edit { it[Keys.PIXEL_GRID_SIZE] = size.coerceIn(12, 24) }
     }
 
     suspend fun setEssentialsColumns(cols: Int) {
-        context.launcherDataStore.edit { it[Keys.ESSENTIALS_COLUMNS] = cols.coerceIn(3, 5) }
+        ensureMigrated()
+        configStore.edit { it[Keys.ESSENTIALS_COLUMNS] = cols.coerceIn(3, 5) }
     }
 
     suspend fun setDisplayContrast(preset: DisplayContrastPreset) {
-        context.launcherDataStore.edit { it[Keys.DISPLAY_CONTRAST] = preset.name }
+        ensureMigrated()
+        configStore.edit { it[Keys.DISPLAY_CONTRAST] = preset.name }
+        imeStore.edit { it[Keys.DISPLAY_CONTRAST] = preset.name }
     }
 
     suspend fun setDotGridDensity(density: DotGridDensity) {
-        context.launcherDataStore.edit { it[Keys.DOT_GRID_DENSITY] = density.name }
+        ensureMigrated()
+        configStore.edit { it[Keys.DOT_GRID_DENSITY] = density.name }
+        imeStore.edit { it[Keys.DOT_GRID_DENSITY] = density.name }
     }
 
     suspend fun setCustomAppGlyph(componentKey: String, glyphName: String) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        configStore.edit { prefs ->
             val current = AppAliasCodec.decode(prefs[Keys.CUSTOM_APP_GLYPHS].orEmpty()).toMutableMap()
             if (glyphName.isBlank()) {
                 current.remove(componentKey)
@@ -763,7 +1089,8 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun applyRestoredSettings(restored: LauncherSettings) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        configStore.edit { prefs ->
             prefs[Keys.THEME_ID] = restored.themeId.name
             prefs[Keys.DISPLAY_FONT] = restored.displayFont.name
             prefs[Keys.BODY_FONT] = restored.bodyFont.name
@@ -830,14 +1157,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.WALLPAPER_FRAME_MARKS] = restored.wallpaperShowFrameMarks
             prefs[Keys.WALLPAPER_RIPPLES] = restored.wallpaperInteractiveRipples
             prefs[Keys.WALLPAPER_AUTO_SYNC_STATIC] = restored.wallpaperAutoSyncStatic
-            prefs[Keys.KB_DEFAULT_LANG] = restored.keyboardDefaultLanguage.name
-            prefs[Keys.KB_SHOW_NUMBER_ROW] = restored.keyboardShowNumberRow
-            prefs[Keys.KB_PERSIAN_DIGITS] = restored.keyboardPersianDigits
-            prefs[Keys.KB_HEIGHT_PRESET] = restored.keyboardHeightPreset.name
-            prefs[Keys.KB_SOUND_ENABLED] = restored.keyboardSoundEnabled
-            prefs[Keys.KB_HAPTICS_ENABLED] = restored.keyboardHapticsEnabled
-            prefs[Keys.KB_SHOW_DOT_BACKDROP] = restored.keyboardShowDotBackdrop
-            prefs[Keys.KB_AUTO_CAPITALIZE] = restored.keyboardAutoCapitalize
+            prefs[Keys.HOME_WALLPAPER_DIM_PERCENT] = restored.homeWallpaperDimPercent.coerceIn(0, 60)
             prefs[Keys.CALENDAR_DISPLAY_MODE] = restored.calendarDisplayMode.name
             prefs[Keys.SYSTEM_THEME_SYNC] = restored.systemThemeSyncEnabled
             prefs[Keys.SYSTEM_DAY_THEME] = restored.systemDayThemeId.name
@@ -850,14 +1170,47 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.PINNED_SHORTCUTS_RAW] = PinnedShortcutCodec.encode(restored.pinnedShortcuts)
             prefs[Keys.HOME_CLOCK_STYLE] = restored.homeClockStyle.name
             prefs[Keys.LUNAR_DIAL_FACE] = restored.lunarDialFaceMode.name
-            prefs[Keys.WEATHER_CACHED_TS] = 0L
+            prefs[Keys.LUNAR_DIAL_COMPLICATION] = restored.lunarDialComplication.name
             prefs[Keys.SETUP_WIZARD_DONE] = true
+        }
+        imeStore.edit { prefs ->
+            prefs[Keys.THEME_ID] = restored.themeId.name
+            prefs[Keys.BODY_FONT] = restored.bodyFont.name
+            prefs[Keys.DISPLAY_CONTRAST] = restored.displayContrast.name
+            prefs[Keys.DOT_GRID_DENSITY] = restored.dotGridDensity.name
+            prefs[Keys.LITE_PERFORMANCE_MODE] = restored.litePerformanceMode
+            prefs[Keys.WORK_PROFILE_ENABLED] = restored.workProfileEnabled
+            prefs[Keys.WORK_START_MIN] = restored.workStartMinute
+            prefs[Keys.WORK_END_MIN] = restored.workEndMinute
+            prefs[Keys.WORK_THEME] = restored.workThemeId.name
+            prefs[Keys.NIGHT_DETOX_ENABLED] = restored.nightDetoxEnabled
+            prefs[Keys.NIGHT_START_MIN] = restored.nightDetoxStartMinute
+            prefs[Keys.NIGHT_END_MIN] = restored.nightDetoxEndMinute
+            prefs[Keys.NIGHT_THEME] = restored.nightDetoxThemeId.name
+            prefs[Keys.SYSTEM_THEME_SYNC] = restored.systemThemeSyncEnabled
+            prefs[Keys.SYSTEM_DAY_THEME] = restored.systemDayThemeId.name
+            prefs[Keys.SYSTEM_NIGHT_THEME] = restored.systemNightThemeId.name
+            prefs[Keys.KB_DEFAULT_LANG] = restored.keyboardDefaultLanguage.name
+            prefs[Keys.KB_SHOW_NUMBER_ROW] = restored.keyboardShowNumberRow
+            prefs[Keys.KB_PERSIAN_DIGITS] = restored.keyboardPersianDigits
+            prefs[Keys.KB_HEIGHT_PRESET] = restored.keyboardHeightPreset.name
+            prefs[Keys.KB_SOUND_ENABLED] = restored.keyboardSoundEnabled
+            prefs[Keys.KB_HAPTICS_ENABLED] = restored.keyboardHapticsEnabled
+            prefs[Keys.KB_SHOW_DOT_BACKDROP] = restored.keyboardShowDotBackdrop
+            prefs[Keys.KB_AUTO_CAPITALIZE] = restored.keyboardAutoCapitalize
+            prefs[Keys.KB_COMPACT_PERSIAN_ROW] = restored.keyboardCompactPersianRow
+            prefs[Keys.KB_HAPTIC_STRENGTH] = restored.keyboardHapticStrength.name
+            prefs[Keys.KB_LONG_PRESS_DELAY_MS] = restored.keyboardLongPressDelayMs.coerceIn(200, 600)
+        }
+        runtimeStore.edit { prefs ->
+            prefs[Keys.WEATHER_CACHED_TS] = 0L
             prefs[Keys.HAS_SEEDED] = true
         }
     }
 
     suspend fun toggleGuarded(componentKey: String) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        configStore.edit { prefs ->
             val current = prefs[Keys.GUARDED_SET].orEmpty().toMutableSet()
             if (!current.add(componentKey)) {
                 current.remove(componentKey)
@@ -867,7 +1220,8 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setHidden(componentKey: String, hidden: Boolean) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        configStore.edit { prefs ->
             val current = prefs[Keys.HIDDEN_SET].orEmpty().toMutableSet()
             if (hidden) {
                 current.add(componentKey)
@@ -887,15 +1241,18 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setFrictionMode(mode: FrictionMode) {
-        context.launcherDataStore.edit { it[Keys.FRICTION_MODE] = mode.name }
+        ensureMigrated()
+        configStore.edit { it[Keys.FRICTION_MODE] = mode.name }
     }
 
     suspend fun setFrictionCodeLength(length: Int) {
-        context.launcherDataStore.edit { it[Keys.FRICTION_LENGTH] = length.coerceIn(4, 8) }
+        ensureMigrated()
+        configStore.edit { it[Keys.FRICTION_LENGTH] = length.coerceIn(4, 8) }
     }
 
     suspend fun setFrictionCooldownSeconds(seconds: Int) {
-        context.launcherDataStore.edit { it[Keys.FRICTION_COOLDOWN] = seconds.coerceIn(0, 10) }
+        ensureMigrated()
+        configStore.edit { it[Keys.FRICTION_COOLDOWN] = seconds.coerceIn(0, 10) }
     }
 
     suspend fun updateBooleanSetting(
@@ -914,7 +1271,8 @@ class SettingsRepository(private val context: Context) {
         intentBudgetEnabled: Boolean? = null,
         litePerformanceMode: Boolean? = null
     ) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        configStore.edit { prefs ->
             use24HourClock?.let { prefs[Keys.USE_24H] = it }
             showClockWidget?.let { prefs[Keys.SHOW_CLOCK] = it }
             showTelemetryWidget?.let { prefs[Keys.SHOW_TELEMETRY] = it }
@@ -930,6 +1288,9 @@ class SettingsRepository(private val context: Context) {
             intentBudgetEnabled?.let { prefs[Keys.INTENT_BUDGET_ENABLED] = it }
             litePerformanceMode?.let { prefs[Keys.LITE_PERFORMANCE_MODE] = it }
         }
+        litePerformanceMode?.let { lite ->
+            imeStore.edit { it[Keys.LITE_PERFORMANCE_MODE] = lite }
+        }
     }
 
     suspend fun updateGesture(
@@ -938,7 +1299,8 @@ class SettingsRepository(private val context: Context) {
         swipeLeft: GestureAction? = null,
         swipeRight: GestureAction? = null
     ) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        configStore.edit { prefs ->
             swipeDown?.let { prefs[Keys.SWIPE_DOWN] = it.name }
             doubleTap?.let { prefs[Keys.DOUBLE_TAP] = it.name }
             swipeLeft?.let { prefs[Keys.SWIPE_LEFT] = it.name }
@@ -947,9 +1309,10 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun addChecklistItem(text: String) {
+        ensureMigrated()
         val clean = text.trim()
         if (clean.isEmpty()) return
-        context.launcherDataStore.edit { prefs ->
+        configStore.edit { prefs ->
             val current = readChecklist(prefs).toMutableList()
             current.add(
                 0,
@@ -965,8 +1328,19 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
+    suspend fun restoreChecklistItem(item: ChecklistItem) {
+        ensureMigrated()
+        configStore.edit { prefs ->
+            val current = readChecklist(prefs).filterNot { it.id == item.id }.toMutableList()
+            current.add(0, item)
+            prefs[Keys.CHECKLIST_RAW] = ChecklistCodec.encode(current.take(25))
+            prefs[Keys.CHECKLIST_INITIALIZED] = true
+        }
+    }
+
     suspend fun toggleChecklistItem(id: String) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        configStore.edit { prefs ->
             val updated = readChecklist(prefs).map { item ->
                 if (item.id == id) item.copy(completed = !item.completed) else item
             }
@@ -975,16 +1349,22 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
-    suspend fun removeChecklistItem(id: String) {
-        context.launcherDataStore.edit { prefs ->
-            val updated = readChecklist(prefs).filterNot { it.id == id }
+    suspend fun removeChecklistItem(id: String): ChecklistItem? {
+        ensureMigrated()
+        var removed: ChecklistItem? = null
+        configStore.edit { prefs ->
+            val existing = readChecklist(prefs)
+            removed = existing.firstOrNull { it.id == id }
+            val updated = existing.filterNot { it.id == id }
             prefs[Keys.CHECKLIST_RAW] = ChecklistCodec.encode(updated)
             prefs[Keys.CHECKLIST_INITIALIZED] = true
         }
+        return removed
     }
 
     suspend fun clearCompletedChecklistItems() {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        configStore.edit { prefs ->
             val updated = readChecklist(prefs).filterNot { it.completed }
             prefs[Keys.CHECKLIST_RAW] = ChecklistCodec.encode(updated)
             prefs[Keys.CHECKLIST_INITIALIZED] = true
@@ -992,16 +1372,18 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun recordScreenOff(nowMs: Long) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        runtimeStore.edit { prefs ->
             prefs[Keys.SCREEN_OFF_TS] = nowMs
         }
     }
 
     suspend fun recordScreenUnlock(nowMs: Long, today: LocalDate = LocalDate.now()) {
-        val currentPrefs = context.launcherDataStore.data.first()
+        ensureMigrated()
+        val currentPrefs = runtimeStore.data.first()
         val screenOffTs = currentPrefs[Keys.SCREEN_OFF_TS] ?: 0L
         if (screenOffTs <= 0L) return
-        context.launcherDataStore.edit { prefs ->
+        runtimeStore.edit { prefs ->
             val offTs = prefs[Keys.SCREEN_OFF_TS] ?: 0L
             if (offTs <= 0L) return@edit
             val update = BreakTrackerLogic.recordReturn(
@@ -1020,7 +1402,8 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun updateAiService(updated: AiServiceConfig) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        configStore.edit { prefs ->
             val current = AiQuotaCodec.decode(prefs[Keys.AI_SERVICES_RAW].orEmpty())
             val next = current.map { if (it.provider == updated.provider) updated else it }
             prefs[Keys.AI_SERVICES_RAW] = AiQuotaCodec.encode(next)
@@ -1032,7 +1415,8 @@ class SettingsRepository(private val context: Context) {
         remainingPercent: Int?,
         resetAtMs: Long
     ) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        configStore.edit { prefs ->
             val current = AiQuotaCodec.decode(prefs[Keys.AI_SERVICES_RAW].orEmpty())
             val next = current.map { cfg ->
                 if (cfg.provider == provider) {
@@ -1049,8 +1433,9 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun ensureAiQuotaWidgetMigrated() {
-        context.launcherDataStore.edit { prefs ->
-            if (prefs[Keys.AI_WIDGET_MIGRATED] == true) return@edit
+        ensureMigrated()
+        if (runtimeStore.data.first()[Keys.AI_WIDGET_MIGRATED] == true) return
+        configStore.edit { prefs ->
             val raw = prefs[Keys.ENABLED_WIDGETS]
             if (!raw.isNullOrBlank()) {
                 val parsed = raw.split(",").mapNotNull { token ->
@@ -1062,12 +1447,13 @@ class SettingsRepository(private val context: Context) {
                     prefs[Keys.ENABLED_WIDGETS] = parsed.joinToString(",") { it.name }
                 }
             }
-            prefs[Keys.AI_WIDGET_MIGRATED] = true
         }
+        runtimeStore.edit { it[Keys.AI_WIDGET_MIGRATED] = true }
     }
 
     suspend fun setAiQuotaSyncUrl(url: String) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        configStore.edit { prefs ->
             prefs[Keys.AI_SYNC_URL] = url.trim()
         }
     }
@@ -1075,11 +1461,18 @@ class SettingsRepository(private val context: Context) {
     // --- Wallpaper Studio & Moonmark System Keyboard ---
 
     suspend fun setWallpaperStyle(style: WallpaperStyle) {
-        context.launcherDataStore.edit { it[Keys.WALLPAPER_STYLE] = style.name }
+        ensureMigrated()
+        configStore.edit { it[Keys.WALLPAPER_STYLE] = style.name }
     }
 
     suspend fun setHomeBackdropMode(mode: HomeBackdropMode) {
-        context.launcherDataStore.edit { it[Keys.HOME_BACKDROP_MODE] = mode.name }
+        ensureMigrated()
+        configStore.edit { it[Keys.HOME_BACKDROP_MODE] = mode.name }
+    }
+
+    suspend fun setHomeWallpaperDimPercent(percent: Int) {
+        ensureMigrated()
+        configStore.edit { it[Keys.HOME_WALLPAPER_DIM_PERCENT] = percent.coerceIn(0, 60) }
     }
 
     suspend fun updateWallpaperFlags(
@@ -1087,7 +1480,8 @@ class SettingsRepository(private val context: Context) {
         interactiveRipples: Boolean? = null,
         autoSyncStatic: Boolean? = null
     ) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        configStore.edit { prefs ->
             showFrameMarks?.let { prefs[Keys.WALLPAPER_FRAME_MARKS] = it }
             interactiveRipples?.let { prefs[Keys.WALLPAPER_RIPPLES] = it }
             autoSyncStatic?.let { prefs[Keys.WALLPAPER_AUTO_SYNC_STATIC] = it }
@@ -1095,11 +1489,13 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setKeyboardDefaultLanguage(lang: KeyboardLanguage) {
-        context.launcherDataStore.edit { it[Keys.KB_DEFAULT_LANG] = lang.name }
+        ensureMigrated()
+        imeStore.edit { it[Keys.KB_DEFAULT_LANG] = lang.name }
     }
 
     suspend fun setKeyboardHeightPreset(preset: KeyboardHeightPreset) {
-        context.launcherDataStore.edit { it[Keys.KB_HEIGHT_PRESET] = preset.name }
+        ensureMigrated()
+        imeStore.edit { it[Keys.KB_HEIGHT_PRESET] = preset.name }
     }
 
     suspend fun updateKeyboardFlags(
@@ -1108,22 +1504,55 @@ class SettingsRepository(private val context: Context) {
         soundEnabled: Boolean? = null,
         hapticsEnabled: Boolean? = null,
         showDotBackdrop: Boolean? = null,
-        autoCapitalize: Boolean? = null
+        autoCapitalize: Boolean? = null,
+        compactPersianRow: Boolean? = null,
+        hapticStrength: KeyboardHapticStrength? = null,
+        longPressDelayMs: Int? = null
     ) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        imeStore.edit { prefs ->
             showNumberRow?.let { prefs[Keys.KB_SHOW_NUMBER_ROW] = it }
             persianDigits?.let { prefs[Keys.KB_PERSIAN_DIGITS] = it }
             soundEnabled?.let { prefs[Keys.KB_SOUND_ENABLED] = it }
-            hapticsEnabled?.let { prefs[Keys.KB_HAPTICS_ENABLED] = it }
+            hapticsEnabled?.let { enabled ->
+                prefs[Keys.KB_HAPTICS_ENABLED] = enabled
+                if (hapticStrength == null) {
+                    val existingStrength = enumOrDefault(prefs[Keys.KB_HAPTIC_STRENGTH], KeyboardHapticStrength.TICK)
+                    if (!enabled) {
+                        prefs[Keys.KB_HAPTIC_STRENGTH] = KeyboardHapticStrength.OFF.name
+                    } else if (existingStrength == KeyboardHapticStrength.OFF) {
+                        prefs[Keys.KB_HAPTIC_STRENGTH] = KeyboardHapticStrength.TICK.name
+                    }
+                }
+            }
+            hapticStrength?.let { strength ->
+                prefs[Keys.KB_HAPTIC_STRENGTH] = strength.name
+                prefs[Keys.KB_HAPTICS_ENABLED] = strength != KeyboardHapticStrength.OFF
+            }
             showDotBackdrop?.let { prefs[Keys.KB_SHOW_DOT_BACKDROP] = it }
             autoCapitalize?.let { prefs[Keys.KB_AUTO_CAPITALIZE] = it }
+            compactPersianRow?.let { prefs[Keys.KB_COMPACT_PERSIAN_ROW] = it }
+            longPressDelayMs?.let { prefs[Keys.KB_LONG_PRESS_DELAY_MS] = it.coerceIn(200, 600) }
+        }
+    }
+
+    suspend fun recordRecentEmoji(symbol: String) {
+        val clean = symbol.trim()
+        if (clean.isEmpty()) return
+        ensureMigrated()
+        imeStore.edit { prefs ->
+            val current = parseRecentEmojis(prefs[Keys.KB_RECENT_EMOJIS])
+                .filterNot { it == clean }
+            val next = (listOf(clean) + current).take(16)
+            prefs[Keys.KB_RECENT_EMOJIS] = next.joinToString("\t")
         }
     }
 
     // --- Pro Launcher Features ---
 
     suspend fun setCalendarDisplayMode(mode: CalendarDisplayMode) {
-        context.launcherDataStore.edit { it[Keys.CALENDAR_DISPLAY_MODE] = mode.name }
+        ensureMigrated()
+        configStore.edit { it[Keys.CALENDAR_DISPLAY_MODE] = mode.name }
     }
 
     suspend fun updateSystemThemeSync(
@@ -1131,11 +1560,14 @@ class SettingsRepository(private val context: Context) {
         dayTheme: LauncherThemeId? = null,
         nightTheme: LauncherThemeId? = null
     ) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        val apply: (MutablePreferences) -> Unit = { prefs ->
             enabled?.let { prefs[Keys.SYSTEM_THEME_SYNC] = it }
             dayTheme?.let { prefs[Keys.SYSTEM_DAY_THEME] = it.name }
             nightTheme?.let { prefs[Keys.SYSTEM_NIGHT_THEME] = it.name }
         }
+        configStore.edit(apply)
+        imeStore.edit(apply)
     }
 
     suspend fun updateIconEnhancements(
@@ -1143,7 +1575,8 @@ class SettingsRepository(private val context: Context) {
         dynamicIconsEnabled: Boolean? = null,
         selectedIconPackPackage: String? = null
     ) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        configStore.edit { prefs ->
             preferNativeMonochrome?.let { prefs[Keys.PREFER_NATIVE_MONO] = it }
             dynamicIconsEnabled?.let { prefs[Keys.DYNAMIC_ICONS_ENABLED] = it }
             selectedIconPackPackage?.let { prefs[Keys.SELECTED_ICON_PACK] = it.trim() }
@@ -1151,15 +1584,18 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setBottomDockMode(mode: BottomDockMode) {
-        context.launcherDataStore.edit { it[Keys.BOTTOM_DOCK_MODE] = mode.name }
+        ensureMigrated()
+        configStore.edit { it[Keys.BOTTOM_DOCK_MODE] = mode.name }
     }
 
     suspend fun setHomePressAction(action: GestureAction) {
-        context.launcherDataStore.edit { it[Keys.HOME_PRESS_ACTION] = action.name }
+        ensureMigrated()
+        configStore.edit { it[Keys.HOME_PRESS_ACTION] = action.name }
     }
 
     suspend fun reorderPinnedComponent(fromIndex: Int, toIndex: Int) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        configStore.edit { prefs ->
             val current = prefs[Keys.PINNED_ORDERED].orEmpty()
                 .split("\n").filter { it.isNotBlank() }.toMutableList()
             if (fromIndex !in current.indices || toIndex !in current.indices || fromIndex == toIndex) {
@@ -1173,7 +1609,8 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun recordRecentAppLaunch(componentKey: String) {
         if (componentKey.isBlank()) return
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        runtimeStore.edit { prefs ->
             val current = prefs[Keys.RECENT_APPS_RAW].orEmpty()
                 .split("\n").filter { it.isNotBlank() && it != componentKey }
             val next = (listOf(componentKey) + current).take(12)
@@ -1182,8 +1619,9 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun addHostedWidgetSlot(slot: HostedWidgetSlot): List<Int> {
+        ensureMigrated()
         val evicted = mutableListOf<Int>()
-        context.launcherDataStore.edit { prefs ->
+        configStore.edit { prefs ->
             val current = HostedWidgetSlotCodec.decode(prefs[Keys.HOSTED_WIDGETS_RAW].orEmpty())
                 .filterNot { it.widgetId == slot.widgetId }
                 .toMutableList()
@@ -1201,7 +1639,8 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun updateHostedWidgetSize(widgetId: Int, size: WidgetHeightSize) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        configStore.edit { prefs ->
             val updated = HostedWidgetSlotCodec.decode(prefs[Keys.HOSTED_WIDGETS_RAW].orEmpty()).map {
                 if (it.widgetId == widgetId) it.copy(size = size) else it
             }
@@ -1210,7 +1649,8 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun removeHostedWidgetSlot(widgetId: Int) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        configStore.edit { prefs ->
             val updated = HostedWidgetSlotCodec.decode(prefs[Keys.HOSTED_WIDGETS_RAW].orEmpty())
                 .filterNot { it.widgetId == widgetId }
             prefs[Keys.HOSTED_WIDGETS_RAW] = HostedWidgetSlotCodec.encode(updated)
@@ -1220,7 +1660,8 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun addPinnedShortcut(entry: PinnedShortcutEntry) {
-        context.launcherDataStore.edit { prefs ->
+        ensureMigrated()
+        configStore.edit { prefs ->
             val current = PinnedShortcutCodec.decode(prefs[Keys.PINNED_SHORTCUTS_RAW].orEmpty())
                 .filterNot { it.id == entry.id }
             val next = (listOf(entry) + current).take(16)
@@ -1228,37 +1669,57 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
-    suspend fun removePinnedShortcut(id: String) {
-        context.launcherDataStore.edit { prefs ->
-            val updated = PinnedShortcutCodec.decode(prefs[Keys.PINNED_SHORTCUTS_RAW].orEmpty())
-                .filterNot { it.id == id }
+    suspend fun removePinnedShortcut(id: String): PinnedShortcutEntry? {
+        ensureMigrated()
+        var removed: PinnedShortcutEntry? = null
+        configStore.edit { prefs ->
+            val existing = PinnedShortcutCodec.decode(prefs[Keys.PINNED_SHORTCUTS_RAW].orEmpty())
+            removed = existing.firstOrNull { it.id == id }
+            val updated = existing.filterNot { it.id == id }
             prefs[Keys.PINNED_SHORTCUTS_RAW] = PinnedShortcutCodec.encode(updated)
         }
+        return removed
     }
 
     suspend fun setSetupWizardCompleted(completed: Boolean) {
-        context.launcherDataStore.edit { it[Keys.SETUP_WIZARD_DONE] = completed }
+        ensureMigrated()
+        configStore.edit { it[Keys.SETUP_WIZARD_DONE] = completed }
     }
 
     // --- Lunar Dial & Flight Deck Edition ---
 
     suspend fun setHomeClockStyle(style: HomeClockStyle) {
-        context.launcherDataStore.edit { it[Keys.HOME_CLOCK_STYLE] = style.name }
+        ensureMigrated()
+        configStore.edit { it[Keys.HOME_CLOCK_STYLE] = style.name }
     }
 
     suspend fun setLunarDialFaceMode(face: LunarDialFaceMode) {
-        context.launcherDataStore.edit { it[Keys.LUNAR_DIAL_FACE] = face.name }
+        ensureMigrated()
+        configStore.edit { it[Keys.LUNAR_DIAL_FACE] = face.name }
+    }
+
+    suspend fun setLunarDialComplication(complication: LunarDialComplication) {
+        ensureMigrated()
+        configStore.edit { it[Keys.LUNAR_DIAL_COMPLICATION] = complication.name }
     }
 
     suspend fun applyLunarPreset(darkVariant: Boolean) {
-        context.launcherDataStore.edit { prefs ->
-            prefs[Keys.THEME_ID] = if (darkVariant) LauncherThemeId.LUNAR_DARK.name else LauncherThemeId.LUNAR_CHALK.name
+        ensureMigrated()
+        val themeName = if (darkVariant) LauncherThemeId.LUNAR_DARK.name else LauncherThemeId.LUNAR_CHALK.name
+        configStore.edit { prefs ->
+            prefs[Keys.THEME_ID] = themeName
             prefs[Keys.SHOW_CLOCK] = true
             prefs[Keys.HOME_CLOCK_STYLE] = HomeClockStyle.LUNAR_DIAL.name
             prefs[Keys.LUNAR_DIAL_FACE] = LunarDialFaceMode.INSTRUMENT.name
             prefs[Keys.WALLPAPER_STYLE] = WallpaperStyle.LUNAR_ORBIT.name
             prefs[Keys.HOME_BACKDROP_MODE] = HomeBackdropMode.MOONMARK_WALLPAPER.name
         }
+        imeStore.edit { it[Keys.THEME_ID] = themeName }
+    }
+
+    private fun parseRecentEmojis(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return raw.split("\t").filter { it.isNotBlank() }.distinct().take(16)
     }
 
     private fun readChecklist(prefs: Preferences): List<ChecklistItem> {

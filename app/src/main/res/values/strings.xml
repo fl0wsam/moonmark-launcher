@@ -4,8 +4,16 @@
     <string name="lock_service_label">MOONMARK Double-Tap Lock</string>
     <string name="lock_service_description">Allows MOONMARK Launcher to lock your screen on double-tap without reading screen content or personal data.</string>
     <string name="wallpaper_label">Moonmark Live Wallpaper</string>
-    <string name="wallpaper_description">Procedural dot-matrix, Glyph rings, 1-bit Bayer horizon &amp; CRT wallpaper synced live to your active Moonmark theme.</string>
+    <string name="wallpaper_description">Procedural dot-matrix, Glyph rings, 1-bit Bayer horizon, CRT &amp; real-time Moon Phase wallpaper synced live to your active Moonmark theme.</string>
     <string name="keyboard_label">Moonmark Keyboard</string>
     <string name="keyboard_subtype_en">MOONMARK // English (QWERTY)</string>
     <string name="keyboard_subtype_fa">MOONMARK // فارسی (Persian)</string>
+    <string name="action_home">HOME</string>
+    <string name="action_all_apps">ALL APPS</string>
+    <string name="action_find">FIND</string>
+    <string name="action_settings">SETTINGS</string>
+    <string name="action_undo">UNDO</string>
+    <string name="label_private_vault">PRIVATE VAULT</string>
+    <string name="label_quiet_digest">QUIET DIGEST</string>
+    <string name="label_spotlight_hint">APPS, 450*1.15, 100 KM TO MI, /TORCH...</string>
 </resources>

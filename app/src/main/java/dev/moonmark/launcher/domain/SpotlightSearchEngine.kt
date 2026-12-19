@@ -1,5 +1,8 @@
 package dev.moonmark.launcher.domain
 
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.roundToLong
@@ -8,6 +11,40 @@ data class MathEvalResult(
     val expression: String,
     val formattedValue: String,
     val numericValue: Double
+)
+
+data class UnitConversionResult(
+    val inputLabel: String,
+    val outputValue: String,
+    val outputUnit: String,
+    val numericValue: Double
+)
+
+data class DateConversionResult(
+    val inputLabel: String,
+    val primaryOutput: String,
+    val secondaryOutput: String
+)
+
+enum class SpotlightCommandId(
+    val command: String,
+    val title: String,
+    val description: String
+) {
+    TORCH("/torch", "TOGGLE TORCH", "Switch camera flashlight ON / OFF"),
+    LOCK("/lock", "LOCK SCREEN", "Lock device via Accessibility service"),
+    FOCUS("/focus", "START FOCUS", "Start Pomodoro timer (e.g. /focus 25)"),
+    THEME("/theme", "SWITCH THEME", "Cycle or pick theme (e.g. /theme lunar)"),
+    VAULT("/vault", "PRIVATE VAULT", "Authenticate and open hidden vault"),
+    MUTE("/mute", "CYCLE RINGER", "Toggle RING / VIBRATE / SILENT"),
+    DIAL("/dial", "TOGGLE LUNAR DIAL", "Switch Lunar Dial <-> Digital Matrix"),
+    SETTINGS("/settings", "OPEN CONFIG", "Open Moonmark Launcher Settings")
+}
+
+data class SpotlightCommandMatch(
+    val id: SpotlightCommandId,
+    val rawCommand: String,
+    val argument: String = ""
 )
 
 /**
@@ -132,6 +169,173 @@ object SpotlightSearchEngine {
             formattedValue = formatted,
             numericValue = value
         )
+    }
+
+    private val UNIT_REGEX = Regex(
+        "^([-+]?[0-9]+(?:\\.[0-9]+)?)\\s*([a-z/]+)\\s+(?:to|in)\\s+([a-z/]+)$"
+    )
+    private val DATE_REGEX = Regex("^([0-9]{4})[/\\-.]([0-9]{1,2})[/\\-.]([0-9]{1,2})$")
+
+    private enum class UnitDimension { LENGTH, MASS, DATA, SPEED, TIME }
+
+    private data class LinearUnit(val dim: UnitDimension, val canonical: String, val toBase: Double)
+
+    private val LINEAR_UNITS = mapOf(
+        // Length (base: meter)
+        "mm" to LinearUnit(UnitDimension.LENGTH, "mm", 0.001),
+        "cm" to LinearUnit(UnitDimension.LENGTH, "cm", 0.01),
+        "m" to LinearUnit(UnitDimension.LENGTH, "m", 1.0),
+        "meter" to LinearUnit(UnitDimension.LENGTH, "m", 1.0),
+        "meters" to LinearUnit(UnitDimension.LENGTH, "m", 1.0),
+        "km" to LinearUnit(UnitDimension.LENGTH, "km", 1000.0),
+        "in" to LinearUnit(UnitDimension.LENGTH, "in", 0.0254),
+        "inch" to LinearUnit(UnitDimension.LENGTH, "in", 0.0254),
+        "ft" to LinearUnit(UnitDimension.LENGTH, "ft", 0.3048),
+        "feet" to LinearUnit(UnitDimension.LENGTH, "ft", 0.3048),
+        "yd" to LinearUnit(UnitDimension.LENGTH, "yd", 0.9144),
+        "mi" to LinearUnit(UnitDimension.LENGTH, "mi", 1609.344),
+        "mile" to LinearUnit(UnitDimension.LENGTH, "mi", 1609.344),
+        "miles" to LinearUnit(UnitDimension.LENGTH, "mi", 1609.344),
+        // Mass (base: gram)
+        "mg" to LinearUnit(UnitDimension.MASS, "mg", 0.001),
+        "g" to LinearUnit(UnitDimension.MASS, "g", 1.0),
+        "kg" to LinearUnit(UnitDimension.MASS, "kg", 1000.0),
+        "oz" to LinearUnit(UnitDimension.MASS, "oz", 28.349523125),
+        "lb" to LinearUnit(UnitDimension.MASS, "lb", 453.59237),
+        "lbs" to LinearUnit(UnitDimension.MASS, "lb", 453.59237),
+        // Data (base: byte, IEC binary 1024)
+        "b" to LinearUnit(UnitDimension.DATA, "B", 1.0),
+        "kb" to LinearUnit(UnitDimension.DATA, "KB", 1024.0),
+        "mb" to LinearUnit(UnitDimension.DATA, "MB", 1024.0 * 1024.0),
+        "gb" to LinearUnit(UnitDimension.DATA, "GB", 1024.0 * 1024.0 * 1024.0),
+        "tb" to LinearUnit(UnitDimension.DATA, "TB", 1024.0 * 1024.0 * 1024.0 * 1024.0),
+        // Speed (base: m/s)
+        "m/s" to LinearUnit(UnitDimension.SPEED, "m/s", 1.0),
+        "ms" to LinearUnit(UnitDimension.SPEED, "m/s", 1.0),
+        "kmh" to LinearUnit(UnitDimension.SPEED, "km/h", 1.0 / 3.6),
+        "kph" to LinearUnit(UnitDimension.SPEED, "km/h", 1.0 / 3.6),
+        "km/h" to LinearUnit(UnitDimension.SPEED, "km/h", 1.0 / 3.6),
+        "mph" to LinearUnit(UnitDimension.SPEED, "mph", 0.44704),
+        "kt" to LinearUnit(UnitDimension.SPEED, "kt", 0.514444),
+        "kn" to LinearUnit(UnitDimension.SPEED, "kt", 0.514444),
+        // Time (base: second)
+        "s" to LinearUnit(UnitDimension.TIME, "s", 1.0),
+        "sec" to LinearUnit(UnitDimension.TIME, "s", 1.0),
+        "min" to LinearUnit(UnitDimension.TIME, "min", 60.0),
+        "h" to LinearUnit(UnitDimension.TIME, "hr", 3600.0),
+        "hr" to LinearUnit(UnitDimension.TIME, "hr", 3600.0),
+        "d" to LinearUnit(UnitDimension.TIME, "day", 86400.0),
+        "day" to LinearUnit(UnitDimension.TIME, "day", 86400.0)
+    )
+
+    /**
+     * Offline unit converter supporting length, mass, temperature, data, speed, and time.
+     * Examples: "100 km to mi", "72 f to c", "80 kg to lb", "2.5 gb to mb".
+     */
+    fun evaluateUnitConversion(rawQuery: String): UnitConversionResult? {
+        val norm = normalizeDigits(rawQuery).trim().lowercase(Locale.US)
+        val match = UNIT_REGEX.matchEntire(norm) ?: return null
+        val amount = match.groupValues[1].toDoubleOrNull() ?: return null
+        if (!amount.isFinite()) return null
+        val fromRaw = match.groupValues[2]
+        val toRaw = match.groupValues[3]
+
+        val tempUnits = setOf("c", "f", "k", "celsius", "fahrenheit", "kelvin")
+        if (fromRaw in tempUnits && toRaw in tempUnits) {
+            val fromCanon = when (fromRaw) {
+                "c", "celsius" -> "°C"
+                "f", "fahrenheit" -> "°F"
+                else -> "K"
+            }
+            val toCanon = when (toRaw) {
+                "c", "celsius" -> "°C"
+                "f", "fahrenheit" -> "°F"
+                else -> "K"
+            }
+            val celsius = when (fromCanon) {
+                "°C" -> amount
+                "°F" -> (amount - 32.0) * 5.0 / 9.0
+                else -> amount - 273.15
+            }
+            val converted = when (toCanon) {
+                "°C" -> celsius
+                "°F" -> celsius * 9.0 / 5.0 + 32.0
+                else -> celsius + 273.15
+            }
+            if (!converted.isFinite()) return null
+            return UnitConversionResult(
+                inputLabel = "${formatNumber(amount)} $fromCanon",
+                outputValue = formatNumber(converted),
+                outputUnit = toCanon,
+                numericValue = converted
+            )
+        }
+
+        val fromUnit = LINEAR_UNITS[fromRaw] ?: return null
+        val toUnit = LINEAR_UNITS[toRaw] ?: return null
+        if (fromUnit.dim != toUnit.dim) return null
+        val converted = (amount * fromUnit.toBase) / toUnit.toBase
+        if (!converted.isFinite()) return null
+        return UnitConversionResult(
+            inputLabel = "${formatNumber(amount)} ${fromUnit.canonical}",
+            outputValue = formatNumber(converted),
+            outputUnit = toUnit.canonical,
+            numericValue = converted
+        )
+    }
+
+    /**
+     * Offline bidirectional Shamsi <-> Gregorian date converter.
+     * Examples: "1405/01/01" -> "2026-03-21 SAT", "2026-12-19" -> "1405/09/28 SHANBEH".
+     */
+    fun evaluateDateConversion(rawQuery: String): DateConversionResult? {
+        val norm = normalizeDigits(rawQuery).trim()
+        val match = DATE_REGEX.matchEntire(norm) ?: return null
+        val y = match.groupValues[1].toIntOrNull() ?: return null
+        val m = match.groupValues[2].toIntOrNull() ?: return null
+        val d = match.groupValues[3].toIntOrNull() ?: return null
+
+        return when (y) {
+            in 1300..1550 -> {
+                val greg = PersianCalendarLogic.toGregorian(y, m, d) ?: return null
+                val gregFormatted = greg.format(DateTimeFormatter.ofPattern("yyyy-MM-dd (EEE)", Locale.US))
+                    .uppercase(Locale.US)
+                val shamsi = PersianCalendarLogic.fromGregorian(greg)
+                DateConversionResult(
+                    inputLabel = String.format(Locale.US, "SHAMSI %04d/%02d/%02d", y, m, d),
+                    primaryOutput = gregFormatted,
+                    secondaryOutput = "${shamsi.day} ${shamsi.monthLatin} ${shamsi.year} // ${PersianCalendarLogic.formatPersian(greg)}"
+                )
+            }
+            in 1900..2200 -> {
+                val greg = runCatching { LocalDate.of(y, m, d) }.getOrNull() ?: return null
+                val shamsi = PersianCalendarLogic.fromGregorian(greg)
+                val dowLatin = PersianCalendarLogic.weekdayFullLatin(greg.dayOfWeek)
+                DateConversionResult(
+                    inputLabel = String.format(Locale.US, "GREG %04d-%02d-%02d", y, m, d),
+                    primaryOutput = String.format(Locale.US, "%04d/%02d/%02d (%s)", shamsi.year, shamsi.month, shamsi.day, dowLatin),
+                    secondaryOutput = "${shamsi.day} ${shamsi.monthLatin} // ${PersianCalendarLogic.formatPersian(greg)}"
+                )
+            }
+            else -> null
+        }
+    }
+
+    /**
+     * Matches Raycast-style slash commands such as "/torch", "/focus 25", "/theme lunar", "/vault", "/lock".
+     */
+    fun matchCommands(rawQuery: String): List<SpotlightCommandMatch> {
+        val trimmed = normalizeDigits(rawQuery).trim()
+        if (!trimmed.startsWith("/")) return emptyList()
+        val parts = trimmed.split(Regex("\\s+"), limit = 2)
+        val cmdPrefix = parts[0].lowercase(Locale.US)
+        val arg = parts.getOrNull(1)?.trim().orEmpty()
+        if (cmdPrefix == "/") {
+            return SpotlightCommandId.entries.map { SpotlightCommandMatch(it, it.command, arg) }
+        }
+        return SpotlightCommandId.entries
+            .filter { it.command.startsWith(cmdPrefix) || it.name.lowercase(Locale.US).startsWith(cmdPrefix.removePrefix("/")) }
+            .map { SpotlightCommandMatch(it, trimmed, arg) }
     }
 
     private fun formatNumber(value: Double): String {

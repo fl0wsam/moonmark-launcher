@@ -35,7 +35,10 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -60,6 +63,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.moonmark.launcher.data.PrivateVaultAuthManager
+import dev.moonmark.launcher.domain.SpotlightCommandId
 import dev.moonmark.launcher.icon.DynamicIconTime
 import dev.moonmark.launcher.icon.LocalDynamicIconTime
 import dev.moonmark.launcher.theme.LocalLauncherPalette
@@ -67,6 +71,9 @@ import dev.moonmark.launcher.theme.MoonmarkTheme
 import dev.moonmark.launcher.theme.paletteFor
 import dev.moonmark.launcher.ui.LauncherUiState
 import dev.moonmark.launcher.ui.LauncherViewModel
+import dev.moonmark.launcher.ui.LocalCompassFlow
+import dev.moonmark.launcher.ui.LocalFocusTimerFlow
+import dev.moonmark.launcher.ui.LocalTelemetryFlow
 import dev.moonmark.launcher.ui.components.AppContextMenuDialog
 import dev.moonmark.launcher.ui.drawer.AppDrawerScreen
 import dev.moonmark.launcher.ui.friction.FrictionKeypadOverlay
@@ -307,6 +314,7 @@ private fun LauncherRoot(
                 calendarPermissionLauncher.launch(Manifest.permission.READ_CALENDAR)
             },
             onUpdateCountdown = viewModel::updateCountdown,
+            onSetDailyStepGoal = viewModel::setDailyStepGoal,
             onRequestActivityPermission = {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     activityPermissionLauncher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
@@ -371,9 +379,7 @@ private fun LauncherRoot(
         }
     }
 
-    val focusLockActive = state.focusTimer.isRunning &&
-        !state.focusTimer.isBreakPhase &&
-        state.settings.focusLockEnabled
+    val focusLockActive = state.isFocusLockActive
     val liteMode = state.settings.litePerformanceMode
 
     val hasFullOverlay = state.isDrawerOpen ||
@@ -385,16 +391,14 @@ private fun LauncherRoot(
         state.contextMenuApp != null ||
         state.showSetupWizard
 
-    val dynamicIconTime = remember(state.telemetry.dayOfYearLabel, state.telemetry.hoursMinutes) {
-        val nowTime = java.time.LocalTime.now()
-        DynamicIconTime(
-            date = java.time.LocalDate.now(),
-            hour = nowTime.hour,
-            minute = nowTime.minute
-        )
-    }
+    val dynamicIconTime by viewModel.dynamicIconTimeState.collectAsStateWithLifecycle()
 
-    CompositionLocalProvider(LocalDynamicIconTime provides dynamicIconTime) {
+    CompositionLocalProvider(
+        LocalDynamicIconTime provides dynamicIconTime,
+        LocalTelemetryFlow provides viewModel.telemetryState,
+        LocalCompassFlow provides viewModel.compassState,
+        LocalFocusTimerFlow provides viewModel.focusTimerState
+    ) {
     Box(modifier = Modifier.fillMaxSize()) {
         HomeScreen(
             state = state,
@@ -420,6 +424,7 @@ private fun LauncherRoot(
             onToggleLayoutMode = viewModel::toggleHomeLayoutMode,
             onToggleClockStyle = viewModel::toggleHomeClockStyle,
             onCycleLunarDialFace = viewModel::cycleLunarDialFace,
+            onCycleLunarDialComplication = viewModel::cycleLunarDialComplication,
             onDispatchGesture = viewModel::dispatchGesture,
             onVisibleWidgetChanged = viewModel::onVisibleWidgetChanged
         )
@@ -445,6 +450,14 @@ private fun LauncherRoot(
                     contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
                 },
                 onToggleWorkProfilePaused = viewModel::toggleWorkProfilePaused,
+                onExecuteCommand = { match ->
+                    if (match.id == SpotlightCommandId.VAULT) {
+                        viewModel.closeDrawer()
+                        requestOpenVault()
+                    } else {
+                        viewModel.executeSpotlightCommand(match)
+                    }
+                },
                 onClose = viewModel::closeDrawer
             )
         }
@@ -475,6 +488,7 @@ private fun LauncherRoot(
                 onMoveWidget = viewModel::moveWidget,
                 onCycleWeatherCity = viewModel::cycleWeatherCityPreset,
                 onCycleWorldClock = viewModel::cycleWorldClock,
+                onSetDailyStepGoal = viewModel::setDailyStepGoal,
                 onRequestPostNotifications = {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         postNotificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -497,6 +511,7 @@ private fun LauncherRoot(
                 },
                 onSelectWallpaperStyle = viewModel::setWallpaperStyle,
                 onSelectHomeBackdropMode = viewModel::setHomeBackdropMode,
+                onSelectHomeWallpaperDim = viewModel::setHomeWallpaperDimPercent,
                 onUpdateWallpaperFlags = { frame, ripples, autoSync ->
                     viewModel.updateWallpaperFlags(
                         showFrameMarks = frame,
@@ -518,6 +533,13 @@ private fun LauncherRoot(
                         autoCapitalize = autoCap
                     )
                 },
+                onUpdateKeyboardErgonomics = { compactFa, hapticStrength, longPressDelayMs ->
+                    viewModel.updateKeyboardFlags(
+                        compactPersianRow = compactFa,
+                        hapticStrength = hapticStrength,
+                        longPressDelayMs = longPressDelayMs
+                    )
+                },
                 onOpenEnableKeyboardSettings = viewModel::openEnableKeyboardSettings,
                 onOpenKeyboardPicker = viewModel::openKeyboardPicker,
                 onSelectCalendarDisplayMode = viewModel::setCalendarDisplayMode,
@@ -535,6 +557,7 @@ private fun LauncherRoot(
                 onReopenSetupWizard = viewModel::reopenSetupWizard,
                 onSelectHomeClockStyle = viewModel::setHomeClockStyle,
                 onSelectLunarDialFaceMode = viewModel::setLunarDialFaceMode,
+                onSelectLunarDialComplication = viewModel::setLunarDialComplication,
                 onApplyLunarPreset = viewModel::applyLunarPreset,
                 onToggleSetting = { use24h, clock, tel, bay, grid, autoFocus, autoLaunch, haptics, sfx, dots, budget ->
                     viewModel.updateBooleanSetting(
@@ -714,12 +737,14 @@ private fun LauncherRoot(
             state.statusBanner?.let { banner ->
                 val palette = LocalLauncherPalette.current
                 val shape = RoundedCornerShape(palette.buttonCornerRadius)
-                Box(
+                Row(
                     modifier = Modifier
                         .clip(shape)
                         .background(palette.ink)
                         .border(1.dp, palette.accent, shape)
-                        .padding(horizontal = 16.dp, vertical = 9.dp)
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
                         text = banner,
@@ -727,6 +752,17 @@ private fun LauncherRoot(
                         color = palette.background,
                         textAlign = TextAlign.Center
                     )
+                    if (state.statusBannerCanUndo) {
+                        Text(
+                            text = "[ UNDO ]",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = palette.accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable { viewModel.undoLastDeletedAction() }
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
                 }
             }
         }

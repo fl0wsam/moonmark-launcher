@@ -1,0 +1,69 @@
+name: Release Build & Publish
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Validate release signing secrets
+        run: |
+          if [ -z "${MOONMARK_KEYSTORE_BASE64:-}" ] || [ -z "${MOONMARK_KEYSTORE_PASSWORD:-}" ] || [ -z "${MOONMARK_KEY_ALIAS:-}" ] || [ -z "${MOONMARK_KEY_PASSWORD:-}" ]; then
+            echo "::error::Release signing secrets (MOONMARK_KEYSTORE_BASE64, MOONMARK_KEYSTORE_PASSWORD, MOONMARK_KEY_ALIAS, MOONMARK_KEY_PASSWORD) are required for tagged releases."
+            exit 1
+          fi
+        env:
+          MOONMARK_KEYSTORE_BASE64: ${{ secrets.MOONMARK_KEYSTORE_BASE64 }}
+          MOONMARK_KEYSTORE_PASSWORD: ${{ secrets.MOONMARK_KEYSTORE_PASSWORD }}
+          MOONMARK_KEY_ALIAS: ${{ secrets.MOONMARK_KEY_ALIAS }}
+          MOONMARK_KEY_PASSWORD: ${{ secrets.MOONMARK_KEY_PASSWORD }}
+
+      - name: Decode release keystore
+        run: |
+          echo "$MOONMARK_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/moonmark-release.jks"
+        env:
+          MOONMARK_KEYSTORE_BASE64: ${{ secrets.MOONMARK_KEYSTORE_BASE64 }}
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run unit tests, lint & signed release build
+        run: ./gradlew testDebugUnitTest lintDebug assembleRelease bundleRelease
+        env:
+          MOONMARK_KEYSTORE_PATH: ${{ runner.temp }}/moonmark-release.jks
+          MOONMARK_KEYSTORE_PASSWORD: ${{ secrets.MOONMARK_KEYSTORE_PASSWORD }}
+          MOONMARK_KEY_ALIAS: ${{ secrets.MOONMARK_KEY_ALIAS }}
+          MOONMARK_KEY_PASSWORD: ${{ secrets.MOONMARK_KEY_PASSWORD }}
+
+      - name: Prepare release artifacts & SHA-256 checksums
+        run: |
+          mkdir -p release-dist
+          TAG_NAME="${GITHUB_REF_NAME:-manual}"
+          cp app/build/outputs/apk/release/app-release.apk "release-dist/moonmark-launcher-${TAG_NAME}.apk"
+          cp app/build/outputs/bundle/release/app-release.aab "release-dist/moonmark-launcher-${TAG_NAME}.aab"
+          if [ -f app/build/outputs/mapping/release/mapping.txt ]; then
+            cp app/build/outputs/mapping/release/mapping.txt "release-dist/mapping-${TAG_NAME}.txt"
+          fi
+          (cd release-dist && sha256sum * > SHA256SUMS.txt)
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-dist/*

@@ -37,7 +37,10 @@ import dev.moonmark.launcher.domain.EffectiveDetoxPolicy
 import dev.moonmark.launcher.domain.FocusScheduleLogic
 import dev.moonmark.launcher.domain.FrictionEvaluation
 import dev.moonmark.launcher.domain.FrictionGateLogic
+import dev.moonmark.launcher.domain.SpotlightCommandId
+import dev.moonmark.launcher.domain.SpotlightCommandMatch
 import dev.moonmark.launcher.icon.AppIconCache
+import dev.moonmark.launcher.icon.DynamicIconTime
 import dev.moonmark.launcher.keyboard.KeyboardStatusHelper
 import dev.moonmark.launcher.keyboard.KeyboardSystemStatus
 import dev.moonmark.launcher.model.AgendaSnapshot
@@ -48,6 +51,8 @@ import dev.moonmark.launcher.model.AppEntry
 import dev.moonmark.launcher.model.AppShortcutItem
 import dev.moonmark.launcher.model.BottomDockMode
 import dev.moonmark.launcher.model.CalendarDisplayMode
+import dev.moonmark.launcher.model.ChecklistItem
+import dev.moonmark.launcher.model.LunarDialComplication
 import dev.moonmark.launcher.model.LunarDialFaceMode
 import dev.moonmark.launcher.model.CompassSnapshot
 import dev.moonmark.launcher.model.ContactSearchMatch
@@ -57,6 +62,7 @@ import dev.moonmark.launcher.model.FocusTimerSnapshot
 import dev.moonmark.launcher.model.FolderGlyph
 import dev.moonmark.launcher.model.FrictionMode
 import dev.moonmark.launcher.model.GestureAction
+import dev.moonmark.launcher.model.HabitItem
 import dev.moonmark.launcher.model.HardwareControlSnapshot
 import dev.moonmark.launcher.model.HealthUsageSnapshot
 import dev.moonmark.launcher.model.HomeBackdropMode
@@ -66,6 +72,7 @@ import dev.moonmark.launcher.model.HomeLayoutMode
 import dev.moonmark.launcher.model.HomeWidgetType
 import dev.moonmark.launcher.model.HostedWidgetSlot
 import dev.moonmark.launcher.model.InstalledIconPack
+import dev.moonmark.launcher.model.KeyboardHapticStrength
 import dev.moonmark.launcher.model.KeyboardHeightPreset
 import dev.moonmark.launcher.model.KeyboardLanguage
 import dev.moonmark.launcher.model.LauncherIconStyle
@@ -133,6 +140,8 @@ data class LauncherUiState(
     val healthUsage: HealthUsageSnapshot = HealthUsageSnapshot(),
     val hardware: HardwareControlSnapshot = HardwareControlSnapshot(),
     val focusTimer: FocusTimerSnapshot = FocusTimerSnapshot(),
+    val isFocusRunning: Boolean = false,
+    val isFocusLockActive: Boolean = false,
     val compass: CompassSnapshot = CompassSnapshot(),
     val aiQuota: AiQuotaSnapshot = AiQuotaSnapshot(),
     val isDefaultLauncher: Boolean = false,
@@ -162,7 +171,8 @@ data class LauncherUiState(
     val openFolderId: String? = null,
     val contextMenuApp: AppEntry? = null,
     val frictionChallenge: FrictionChallenge? = null,
-    val statusBanner: String? = null
+    val statusBanner: String? = null,
+    val statusBannerCanUndo: Boolean = false
 )
 
 private data class OverlayState(
@@ -192,16 +202,22 @@ private data class OverlayState(
     val installedIconPacks: List<InstalledIconPack> = emptyList(),
     val contextMenuShortcuts: List<AppShortcutItem> = emptyList(),
     val forceShowSetupWizard: Boolean = false,
-    val statusBanner: String? = null
+    val statusBanner: String? = null,
+    val statusBannerCanUndo: Boolean = false
 )
 
 private data class WidgetRuntimeState(
     val weather: WeatherSnapshot = WeatherSnapshot(),
     val agenda: AgendaSnapshot = AgendaSnapshot(),
     val healthUsage: HealthUsageSnapshot = HealthUsageSnapshot(),
-    val focusTimer: FocusTimerSnapshot = FocusTimerSnapshot(),
     val aiQuota: AiQuotaSnapshot = AiQuotaSnapshot()
 )
+
+private sealed interface PendingUndoAction {
+    data class Habit(val item: HabitItem) : PendingUndoAction
+    data class Checklist(val item: ChecklistItem) : PendingUndoAction
+    data class Shortcut(val entry: PinnedShortcutEntry) : PendingUndoAction
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LauncherViewModel(application: Application) : AndroidViewModel(application) {
@@ -222,6 +238,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     private val overlayState = MutableStateFlow(OverlayState())
     private val widgetRuntime = MutableStateFlow(WidgetRuntimeState())
+    private val _focusTimerState = MutableStateFlow(FocusTimerSnapshot())
+    val focusTimerState: StateFlow<FocusTimerSnapshot> = _focusTimerState
     private val latestSteps = MutableStateFlow(0)
     private val stepPermissionTrigger = MutableStateFlow(0)
     private val isLauncherForeground = MutableStateFlow(true)
@@ -229,12 +247,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val lowRamHardware = DeviceProfileLogic.isLowRamHardware(application)
 
     private var bannerJob: Job? = null
+    private var pendingUndoAction: PendingUndoAction? = null
     private var cooldownJob: Job? = null
     private var focusTimerJob: Job? = null
     private var contactSearchJob: Job? = null
     private var shortcutLoadJob: Job? = null
 
-    private val telemetryFlow = combine(
+    val telemetryState: StateFlow<TelemetrySnapshot> = combine(
         settingsRepo.settingsFlow.map {
             Triple(it.use24HourClock, it.litePerformanceMode, it.calendarDisplayMode)
         }.distinctUntilChanged(),
@@ -247,11 +266,38 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             liveSeconds = foreground && !liteMode,
             calendarMode = calMode
         )
-    }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = TelemetrySnapshot()
+    )
+
+    val dynamicIconTimeState: StateFlow<DynamicIconTime> = telemetryState
+        .map { t ->
+            DynamicIconTime(
+                date = java.time.LocalDate.now(),
+                hour = t.currentHour,
+                minute = t.currentMinute
+            )
+        }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = DynamicIconTime()
+        )
+
+    private val minuteBucketFlow = telemetryState
+        .map { it.currentHour * 60 + it.currentMinute }
+        .distinctUntilChanged()
+
+    private val focusActiveFlagsFlow = _focusTimerState
+        .map { it.isRunning to (it.isRunning && !it.isBreakPhase) }
+        .distinctUntilChanged()
 
     // Only power up orientation/magnetic sensors while launcher is foregrounded, unobstructed,
     // AND the compass page is active. Throttles harder in Lite Mode.
-    private val compassFlow = combine(
+    val compassState: StateFlow<CompassSnapshot> = combine(
         settingsRepo.settingsFlow.map {
             (it.showWidgetBay && HomeWidgetType.PIXEL_COMPASS in it.enabledWidgets) to it.litePerformanceMode
         }.distinctUntilChanged(),
@@ -266,7 +312,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         active to liteMode
     }.distinctUntilChanged().flatMapLatest { (active, liteMode) ->
         if (active) compassRepo.observeCompass(liteMode = liteMode) else flowOf(CompassSnapshot())
-    }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = CompassSnapshot()
+    )
 
     private val installedAppsFlow = appRepo.observeInstalledApps(
         onPackageChanged = { pkg -> iconCache.evictPackage(pkg) }
@@ -340,25 +390,25 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val runtimeCombinedFlow = combine(
         widgetRuntime,
         hardwareRepo.state,
-        compassFlow,
+        focusActiveFlagsFlow,
         mediaController.mediaState,
         NotificationDigestBridge.state
-    ) { wState, hw, compass, media, notifications ->
-        Quint(wState, hw, compass, media, notifications)
+    ) { wState, hw, focusFlags, media, notifications ->
+        Quint(wState, hw, focusFlags, media, notifications)
     }
 
     val uiState: StateFlow<LauncherUiState> = combine(
         settingsRepo.settingsFlow,
         derivedAppsFlow,
-        telemetryFlow,
+        minuteBucketFlow,
         runtimeCombinedFlow,
         overlayState
-    ) { settings, derivedApps, telemetry, runtime, overlay ->
-        val (wState, hw, compass, media, notifications) = runtime
-        val nowTime = LocalTime.now()
+    ) { settings, derivedApps, minuteOfDay, runtime, overlay ->
+        val (wState, hw, focusFlags, media, notifications) = runtime
+        val (isFocusRunning, isFocusWorkPhaseRunning) = focusFlags
         val effectivePolicy = FocusScheduleLogic.resolveEffectivePolicy(
             settings = settings,
-            minuteOfDay = nowTime.hour * 60 + nowTime.minute,
+            minuteOfDay = minuteOfDay,
             isSystemDarkMode = DeviceProfileLogic.isSystemDarkMode(getApplication())
         )
 
@@ -385,15 +435,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             hiddenApps = derivedApps.hiddenApps,
             vaultedApps = derivedApps.vaultedApps,
             totalVisibleAppsCount = derivedApps.totalVisibleAppsCount,
-            telemetry = telemetry,
             media = media.copy(hasNotificationAccess = overlay.hasNotificationAccess || media.hasNotificationAccess),
             notifications = safeNotifications,
             weather = wState.weather,
             agenda = wState.agenda,
             healthUsage = wState.healthUsage,
             hardware = hw,
-            focusTimer = wState.focusTimer,
-            compass = compass,
+            isFocusRunning = isFocusRunning,
+            isFocusLockActive = isFocusWorkPhaseRunning && settings.focusLockEnabled,
             aiQuota = wState.aiQuota,
             isDefaultLauncher = overlay.isDefaultLauncher,
             hasNotificationAccess = overlay.hasNotificationAccess || media.hasNotificationAccess || notifications.isConnected,
@@ -422,7 +471,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             openFolderId = overlay.openFolderId,
             contextMenuApp = overlay.contextMenuApp,
             frictionChallenge = overlay.frictionChallenge,
-            statusBanner = overlay.statusBanner
+            statusBanner = overlay.statusBanner,
+            statusBannerCanUndo = overlay.statusBannerCanUndo
         )
     }.stateIn(
         scope = viewModelScope,
@@ -463,13 +513,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 .map { it.focusMinutes }
                 .distinctUntilChanged()
                 .collect { mins ->
-                    widgetRuntime.update { cur ->
-                        if (cur.focusTimer.isRunning) cur
+                    _focusTimerState.update { cur ->
+                        if (cur.isRunning) cur
                         else cur.copy(
-                            focusTimer = cur.focusTimer.copy(
-                                focusDurationMinutes = mins,
-                                remainingSeconds = if (cur.focusTimer.isBreakPhase) 5 * 60 else mins * 60
-                            )
+                            focusDurationMinutes = mins,
+                            remainingSeconds = if (cur.isBreakPhase) 5 * 60 else mins * 60
                         )
                     }
                 }
@@ -900,8 +948,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun removeHabit(id: String) {
         viewModelScope.launch {
-            settingsRepo.removeHabit(id)
+            val removed = settingsRepo.removeHabit(id)
             playKeySound()
+            if (removed != null) {
+                showUndoBanner("HABIT REMOVED", PendingUndoAction.Habit(removed))
+            }
         }
     }
 
@@ -910,6 +961,15 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             settingsRepo.setCountdown(title, isoDate)
             soundEngine.playConfirm(uiState.value.settings.retroSoundsEnabled)
             showStatusBanner("COUNTDOWN UPDATED")
+        }
+    }
+
+    fun setDailyStepGoal(goal: Int) {
+        playKeySound()
+        val clamped = goal.coerceIn(1000, 50000)
+        viewModelScope.launch {
+            settingsRepo.setStepGoal(clamped)
+            showStatusBanner("STEP GOAL // $clamped")
         }
     }
 
@@ -940,16 +1000,15 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         var nowRunning = false
         var startedBreak = false
         var remainingAtStart = 0
-        widgetRuntime.update { curState ->
-            val cur = curState.focusTimer
+        _focusTimerState.update { cur ->
             if (cur.isRunning) {
                 nowRunning = false
-                curState.copy(focusTimer = cur.copy(isRunning = false))
+                cur.copy(isRunning = false)
             } else {
                 nowRunning = true
                 startedBreak = cur.isBreakPhase
                 remainingAtStart = cur.remainingSeconds.coerceAtLeast(1)
-                curState.copy(focusTimer = cur.copy(isRunning = true))
+                cur.copy(isRunning = true)
             }
         }
         if (!nowRunning) {
@@ -957,46 +1016,62 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             focusDeadlineElapsedMs = 0L
             showStatusBanner("FOCUS PAUSED")
         } else {
-            focusDeadlineElapsedMs = SystemClock.elapsedRealtime() + remainingAtStart * 1_000L
-            showStatusBanner(if (startedBreak) "BREAK STARTED" else "DEEP FOCUS ACTIVE")
-            focusTimerJob?.cancel()
-            focusTimerJob = viewModelScope.launch {
-                while (isActive) {
-                    delay(1_000L)
-                    val remainingMs = focusDeadlineElapsedMs - SystemClock.elapsedRealtime()
-                    val remainingSec = ((remainingMs + 999L) / 1_000L).toInt().coerceAtLeast(0)
-                    var finishedPhase: Boolean? = null
-                    widgetRuntime.update { state ->
-                        finishedPhase = null
-                        val active = state.focusTimer
-                        if (!active.isRunning) return@update state
-                        if (remainingSec > 0) {
-                            state.copy(focusTimer = active.copy(remainingSeconds = remainingSec))
-                        } else {
-                            finishedPhase = active.isBreakPhase
-                            val nextBreak = !active.isBreakPhase
-                            val nextSeconds = if (nextBreak) 5 * 60 else active.focusDurationMinutes * 60
-                            val nextDone = if (active.isBreakPhase) active.completedSessions else active.completedSessions + 1
-                            state.copy(
-                                focusTimer = active.copy(
-                                    isRunning = false,
-                                    isBreakPhase = nextBreak,
-                                    remainingSeconds = nextSeconds,
-                                    completedSessions = nextDone
-                                )
-                            )
-                        }
-                    }
-                    val wasBreak = finishedPhase
-                    if (wasBreak != null) {
-                        focusDeadlineElapsedMs = 0L
-                        soundEngine.playConfirm(uiState.value.settings.retroSoundsEnabled)
-                        showStatusBanner(
-                            if (wasBreak) "BREAK COMPLETE // READY"
-                            else "FOCUS SESSION COMPLETE!"
+            launchFocusCountdown(remainingAtStart, startedBreak)
+        }
+    }
+
+    fun startFocusForMinutes(minutes: Int) {
+        val clamped = minutes.coerceIn(5, 90)
+        focusTimerJob?.cancel()
+        viewModelScope.launch { settingsRepo.setFocusMinutes(clamped) }
+        _focusTimerState.update {
+            it.copy(
+                focusDurationMinutes = clamped,
+                remainingSeconds = clamped * 60,
+                isRunning = true,
+                isBreakPhase = false
+            )
+        }
+        launchFocusCountdown(clamped * 60, startedBreak = false)
+    }
+
+    private fun launchFocusCountdown(remainingAtStart: Int, startedBreak: Boolean) {
+        focusDeadlineElapsedMs = SystemClock.elapsedRealtime() + remainingAtStart * 1_000L
+        showStatusBanner(if (startedBreak) "BREAK STARTED" else "DEEP FOCUS ACTIVE")
+        focusTimerJob?.cancel()
+        focusTimerJob = viewModelScope.launch {
+            while (isActive) {
+                delay(1_000L)
+                val remainingMs = focusDeadlineElapsedMs - SystemClock.elapsedRealtime()
+                val remainingSec = ((remainingMs + 999L) / 1_000L).toInt().coerceAtLeast(0)
+                var finishedPhase: Boolean? = null
+                _focusTimerState.update { active ->
+                    finishedPhase = null
+                    if (!active.isRunning) return@update active
+                    if (remainingSec > 0) {
+                        active.copy(remainingSeconds = remainingSec)
+                    } else {
+                        finishedPhase = active.isBreakPhase
+                        val nextBreak = !active.isBreakPhase
+                        val nextSeconds = if (nextBreak) 5 * 60 else active.focusDurationMinutes * 60
+                        val nextDone = if (active.isBreakPhase) active.completedSessions else active.completedSessions + 1
+                        active.copy(
+                            isRunning = false,
+                            isBreakPhase = nextBreak,
+                            remainingSeconds = nextSeconds,
+                            completedSessions = nextDone
                         )
-                        break
                     }
+                }
+                val wasBreak = finishedPhase
+                if (wasBreak != null) {
+                    focusDeadlineElapsedMs = 0L
+                    soundEngine.playConfirm(uiState.value.settings.retroSoundsEnabled)
+                    showStatusBanner(
+                        if (wasBreak) "BREAK COMPLETE // READY"
+                        else "FOCUS SESSION COMPLETE!"
+                    )
+                    break
                 }
             }
         }
@@ -1005,14 +1080,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun resetFocusTimer() {
         focusTimerJob?.cancel()
         val mins = uiState.value.settings.focusMinutes
-        widgetRuntime.update {
+        _focusTimerState.update {
             it.copy(
-                focusTimer = it.focusTimer.copy(
-                    focusDurationMinutes = mins,
-                    remainingSeconds = mins * 60,
-                    isRunning = false,
-                    isBreakPhase = false
-                )
+                focusDurationMinutes = mins,
+                remainingSeconds = mins * 60,
+                isRunning = false,
+                isBreakPhase = false
             )
         }
     }
@@ -1024,14 +1097,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         focusTimerJob?.cancel()
         viewModelScope.launch {
             settingsRepo.setFocusMinutes(next)
-            widgetRuntime.update {
+            _focusTimerState.update {
                 it.copy(
-                    focusTimer = it.focusTimer.copy(
-                        focusDurationMinutes = next,
-                        remainingSeconds = next * 60,
-                        isRunning = false,
-                        isBreakPhase = false
-                    )
+                    focusDurationMinutes = next,
+                    remainingSeconds = next * 60,
+                    isRunning = false,
+                    isBreakPhase = false
                 )
             }
         }
@@ -1452,6 +1523,36 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun executeSpotlightCommand(match: SpotlightCommandMatch) {
+        playKeySound()
+        closeDrawer()
+        when (match.id) {
+            SpotlightCommandId.TORCH -> toggleTorch()
+            SpotlightCommandId.LOCK -> requestLockScreen()
+            SpotlightCommandId.FOCUS -> {
+                val mins = match.argument.toIntOrNull()?.coerceIn(5, 90)
+                if (mins != null) startFocusForMinutes(mins) else toggleFocusRunning()
+            }
+            SpotlightCommandId.THEME -> {
+                val arg = match.argument.trim().lowercase()
+                if (arg.isEmpty()) {
+                    cycleTheme()
+                } else {
+                    val matchedTheme = LauncherThemeId.entries.firstOrNull { t ->
+                        t.name.lowercase().contains(arg) ||
+                            t.displayName.lowercase().contains(arg) ||
+                            t.shortCode.lowercase() == arg
+                    }
+                    if (matchedTheme != null) setTheme(matchedTheme) else cycleTheme()
+                }
+            }
+            SpotlightCommandId.VAULT -> Unit // Handled by MainActivity biometric/PIN flow
+            SpotlightCommandId.MUTE -> cycleRingerProfile()
+            SpotlightCommandId.DIAL -> toggleHomeClockStyle()
+            SpotlightCommandId.SETTINGS -> openSettings()
+        }
+    }
+
     fun closeSettings() {
         playKeySound()
         overlayState.update { it.copy(isSettingsOpen = false) }
@@ -1509,17 +1610,19 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun removePinnedShortcut(id: String) {
         playKeySound()
         viewModelScope.launch {
-            settingsRepo.removePinnedShortcut(id)
-            showStatusBanner("SHORTCUT REMOVED")
+            val removed = settingsRepo.removePinnedShortcut(id)
+            if (removed != null) {
+                showUndoBanner("SHORTCUT REMOVED", PendingUndoAction.Shortcut(removed))
+            } else {
+                showStatusBanner("SHORTCUT REMOVED")
+            }
         }
     }
 
     fun onAppClicked(app: AppEntry) {
         val state = uiState.value
         val policy = state.effectivePolicy
-        val focusLockActive = state.focusTimer.isRunning &&
-            !state.focusTimer.isBreakPhase &&
-            state.settings.focusLockEnabled
+        val focusLockActive = state.isFocusLockActive
 
         if (FrictionGateLogic.shouldRequireFriction(
                 componentKey = app.componentKey,
@@ -1886,8 +1989,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun removeChecklistItem(id: String) {
         viewModelScope.launch {
-            settingsRepo.removeChecklistItem(id)
+            val removed = settingsRepo.removeChecklistItem(id)
             playKeySound()
+            if (removed != null) {
+                showUndoBanner("TASK REMOVED", PendingUndoAction.Checklist(removed))
+            }
         }
     }
 
@@ -1946,6 +2052,15 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             settingsRepo.setHomeBackdropMode(mode)
             showStatusBanner("HOME BACKDROP // ${mode.displayName}")
+        }
+    }
+
+    fun setHomeWallpaperDimPercent(percent: Int) {
+        playKeySound()
+        val clamped = percent.coerceIn(0, 60)
+        viewModelScope.launch {
+            settingsRepo.setHomeWallpaperDimPercent(clamped)
+            showStatusBanner("WALLPAPER SCRIM // ${clamped}%")
         }
     }
 
@@ -2041,7 +2156,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         soundEnabled: Boolean? = null,
         hapticsEnabled: Boolean? = null,
         showDotBackdrop: Boolean? = null,
-        autoCapitalize: Boolean? = null
+        autoCapitalize: Boolean? = null,
+        compactPersianRow: Boolean? = null,
+        hapticStrength: KeyboardHapticStrength? = null,
+        longPressDelayMs: Int? = null
     ) {
         playKeySound()
         viewModelScope.launch {
@@ -2051,7 +2169,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 soundEnabled = soundEnabled,
                 hapticsEnabled = hapticsEnabled,
                 showDotBackdrop = showDotBackdrop,
-                autoCapitalize = autoCapitalize
+                autoCapitalize = autoCapitalize,
+                compactPersianRow = compactPersianRow,
+                hapticStrength = hapticStrength,
+                longPressDelayMs = longPressDelayMs
             )
         }
     }
@@ -2256,6 +2377,21 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         setLunarDialFaceMode(next)
     }
 
+    fun setLunarDialComplication(complication: LunarDialComplication) {
+        playKeySound()
+        viewModelScope.launch {
+            settingsRepo.setLunarDialComplication(complication)
+            showStatusBanner("DIAL SLOT // ${complication.displayName}")
+        }
+    }
+
+    fun cycleLunarDialComplication() {
+        val all = LunarDialComplication.entries
+        val cur = uiState.value.settings.lunarDialComplication
+        val next = all[(all.indexOf(cur) + 1) % all.size]
+        setLunarDialComplication(next)
+    }
+
     fun applyLunarPreset(darkVariant: Boolean) {
         soundEngine.playConfirm(uiState.value.settings.retroSoundsEnabled)
         val requestedTheme = if (darkVariant) LauncherThemeId.LUNAR_DARK else LauncherThemeId.LUNAR_CHALK
@@ -2415,10 +2551,38 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun showStatusBanner(message: String) {
         bannerJob?.cancel()
-        overlayState.update { it.copy(statusBanner = message) }
+        pendingUndoAction = null
+        overlayState.update { it.copy(statusBanner = message, statusBannerCanUndo = false) }
         bannerJob = viewModelScope.launch {
             delay(2_200L)
-            overlayState.update { it.copy(statusBanner = null) }
+            overlayState.update { it.copy(statusBanner = null, statusBannerCanUndo = false) }
+        }
+    }
+
+    private fun showUndoBanner(message: String, undoAction: PendingUndoAction) {
+        bannerJob?.cancel()
+        pendingUndoAction = undoAction
+        overlayState.update { it.copy(statusBanner = message, statusBannerCanUndo = true) }
+        bannerJob = viewModelScope.launch {
+            delay(3_200L)
+            pendingUndoAction = null
+            overlayState.update { it.copy(statusBanner = null, statusBannerCanUndo = false) }
+        }
+    }
+
+    fun undoLastDeletedAction() {
+        val action = pendingUndoAction ?: return
+        bannerJob?.cancel()
+        pendingUndoAction = null
+        overlayState.update { it.copy(statusBanner = null, statusBannerCanUndo = false) }
+        viewModelScope.launch {
+            when (action) {
+                is PendingUndoAction.Habit -> settingsRepo.restoreHabit(action.item)
+                is PendingUndoAction.Checklist -> settingsRepo.restoreChecklistItem(action.item)
+                is PendingUndoAction.Shortcut -> settingsRepo.addPinnedShortcut(action.entry)
+            }
+            soundEngine.playConfirm(uiState.value.settings.retroSoundsEnabled)
+            showStatusBanner("RESTORED")
         }
     }
 

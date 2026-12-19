@@ -42,7 +42,8 @@ data class KeyboardVisualConfig(
     val dotDensity: DotGridDensity = DotGridDensity.NORMAL,
     val heightPreset: KeyboardHeightPreset = KeyboardHeightPreset.STANDARD,
     val showDotBackdrop: Boolean = true,
-    val liteMode: Boolean = false
+    val liteMode: Boolean = false,
+    val longPressDelayMs: Int = 360
 )
 
 interface KeyboardViewListener {
@@ -52,6 +53,7 @@ interface KeyboardViewListener {
     fun onBackspaceTap()
     fun onBackspaceDeleteWord()
     fun onCursorMove(delta: Int)
+    fun onCursorSelectMove(delta: Int) {}
     fun onSelectPixelCategory(category: PixelSymbolCategory)
     fun onSwitchToNextIme() {}
 }
@@ -85,6 +87,7 @@ class MoonmarkKeyboardView(
         val isActive: Boolean = false,
         val isEnabled: Boolean = true,
         val isPersian: Boolean = false,
+        val isEmoji: Boolean = false,
         val showThemeDot: Boolean = false,
         val showPixelGridIcon: Boolean = false,
         val fittedTextSize: Float = 0f,
@@ -117,9 +120,12 @@ class MoonmarkKeyboardView(
     private var downX: Float = 0f
     private var downY: Float = 0f
     private var isSpaceTrackpad: Boolean = false
+    private var pixelSwipeConsumed: Boolean = false
     private var trackpadLastX: Float = 0f
     private var backspaceWordDeleted: Boolean = false
     private var backspaceRepeatFired: Boolean = false
+    private val glyphSupportCache = HashMap<String, Boolean>(256)
+    private val emojiCheckPaint = Paint().apply { typeface = Typeface.DEFAULT }
     private var popupKey: LaidOutKey? = null
     private var popupOptions: List<String> = emptyList()
     private var popupRects: List<RectF> = emptyList()
@@ -181,10 +187,16 @@ class MoonmarkKeyboardView(
         ViewCompat.setAccessibilityDelegate(this, KeyboardAccessibilityDelegate())
     }
 
+    private fun isGlyphSupported(token: String): Boolean {
+        return glyphSupportCache.getOrPut(token) {
+            runCatching { emojiCheckPaint.hasGlyph(token) }.getOrDefault(true)
+        }
+    }
+
     private fun getBuiltRows(): List<List<KeySpec>> {
         if (cachedRowsState != runtimeState || cachedBuiltRows.isEmpty()) {
             cachedRowsState = runtimeState
-            cachedBuiltRows = KeyboardLayoutEngine.buildRows(runtimeState)
+            cachedBuiltRows = KeyboardLayoutEngine.buildRows(runtimeState, ::isGlyphSupported)
         }
         return cachedBuiltRows
     }
@@ -339,23 +351,48 @@ class MoonmarkKeyboardView(
 
         if (runtimeState.page == KeyboardPage.PIXEL_SYMBOLS) {
             val cats = PixelSymbolCategory.entries
-            val totalWeight = cats.size.toFloat() + 0.85f
+            val totalWeight = cats.size.toFloat() + 0.9f
             var curX = sideMargin
-            val availW = usableW - topGap * cats.size
+            val catGap = 3f * dp
+            val availW = usableW - catGap * cats.size
             cats.forEach { cat ->
                 val itemW = availW * (1f / totalWeight)
-                val isFa = runtimeState.language == KeyboardLanguage.FA
-                val tabLabel = if (isFa) cat.labelFa else cat.label
                 topItems += TopBarItem(
-                    label = tabLabel,
+                    label = cat.label,
                     rect = RectF(curX, topBarTop, curX + itemW, topBarTop + topBarH),
                     pixelCategory = cat,
                     isActive = runtimeState.pixelCategory == cat,
-                    isPersian = isFa
+                    isEmoji = cat.isEmojiTab
                 )
-                curX += itemW + topGap
+                curX += itemW + catGap
             }
-            val closeW = availW * (0.85f / totalWeight)
+            val closeW = availW * (0.9f / totalWeight)
+            topItems += TopBarItem(
+                label = "✕",
+                rect = RectF(curX, topBarTop, curX + closeW, topBarTop + topBarH),
+                action = KeyAction.SWITCH_PAGE_ALPHA,
+                isAccent = true
+            )
+        } else if (runtimeState.page == KeyboardPage.CLIPBOARD) {
+            val count = runtimeState.clipboardHistory.size
+            val headerW = (usableW - topGap * 2f) * 0.62f
+            val clearW = (usableW - topGap * 2f) * 0.24f
+            val closeW = (usableW - topGap * 2f) * 0.14f
+            var curX = sideMargin
+            topItems += TopBarItem(
+                label = "CLIPBOARD [$count/${ClipboardHistoryLogic.MAX_ITEMS}]",
+                rect = RectF(curX, topBarTop, curX + headerW, topBarTop + topBarH),
+                isActive = true,
+                isEnabled = false
+            )
+            curX += headerW + topGap
+            topItems += TopBarItem(
+                label = "CLEAR",
+                rect = RectF(curX, topBarTop, curX + clearW, topBarTop + topBarH),
+                action = KeyAction.CLEAR_CLIPBOARD_HISTORY,
+                isEnabled = count > 0
+            )
+            curX += clearW + topGap
             topItems += TopBarItem(
                 label = "✕",
                 rect = RectF(curX, topBarTop, curX + closeW, topBarTop + topBarH),
@@ -373,6 +410,13 @@ class MoonmarkKeyboardView(
                 val showDot: Boolean = false,
                 val showGridIcon: Boolean = false
             )
+
+            val clipCount = runtimeState.clipboardHistory.size
+            val clipLabel = when {
+                clipCount > 0 -> "CLIP $clipCount"
+                hasClipboardText -> "PASTE"
+                else -> "CLIP"
+            }
 
             val defs = listOf(
                 StripDef(
@@ -394,11 +438,11 @@ class MoonmarkKeyboardView(
                     showGridIcon = true
                 ),
                 StripDef(
-                    label = if (hasClipboardText) "PASTE" else "CLIP",
+                    label = clipLabel,
                     weight = 1.3f,
-                    action = KeyAction.PASTE_CLIPBOARD,
-                    isActive = hasClipboardText,
-                    isEnabled = hasClipboardText
+                    action = KeyAction.TOGGLE_CLIPBOARD_PANEL,
+                    isActive = clipCount > 0 || hasClipboardText,
+                    isEnabled = true
                 ),
                 StripDef(
                     label = "◄",
@@ -435,7 +479,11 @@ class MoonmarkKeyboardView(
             }
         }
         topBarItems = topItems.map { item ->
-            labelPaint.typeface = if (item.isPersian) persianTypeface else pixelTypeface
+            labelPaint.typeface = when {
+                item.isEmoji -> Typeface.DEFAULT
+                item.isPersian -> persianTypeface
+                else -> pixelTypeface
+            }
             val iconExtraW = when {
                 item.showThemeDot -> 11f * dp
                 item.showPixelGridIcon -> 14f * dp
@@ -443,8 +491,12 @@ class MoonmarkKeyboardView(
             }
             val textSize = fitTextSize(
                 text = item.label,
-                maxWidth = item.rect.width() - iconExtraW - 10f * dp,
-                preferredSp = if (item.isPersian) 11.5f else 10.5f * fontScaleFactor()
+                maxWidth = item.rect.width() - iconExtraW - if (item.isEmoji) 4f * dp else 10f * dp,
+                preferredSp = when {
+                    item.isEmoji -> 13.5f
+                    item.isPersian -> 11.5f
+                    else -> 10.5f * fontScaleFactor()
+                }
             )
             labelPaint.textSize = textSize
             val textW = labelPaint.measureText(item.label)
@@ -588,7 +640,11 @@ class MoonmarkKeyboardView(
             keyStrokePaint.color = borderColor
             canvas.drawRoundRect(item.rect, chipCornerR, chipCornerR, keyStrokePaint)
 
-            labelPaint.typeface = if (item.isPersian) persianTypeface else pixelTypeface
+            labelPaint.typeface = when {
+                item.isEmoji -> Typeface.DEFAULT
+                item.isPersian -> persianTypeface
+                else -> pixelTypeface
+            }
             labelPaint.color = textColor
             labelPaint.textSize = item.fittedTextSize
             val textW = item.textWidth
@@ -712,7 +768,11 @@ class MoonmarkKeyboardView(
                 }
                 else -> {
                     val trackpadOverride = spec.action == KeyAction.SPACE && isSpaceTrackpad
-                    val displayLabel = if (trackpadOverride) "◄  CURSOR  ►" else spec.label
+                    val displayLabel = if (trackpadOverride) {
+                        if (runtimeState.shiftState != ShiftState.OFF) "◄  SELECT  ►" else "◄  CURSOR  ►"
+                    } else {
+                        spec.label
+                    }
                     labelPaint.typeface = when {
                         trackpadOverride -> pixelTypeface
                         spec.isEmoji -> Typeface.DEFAULT
@@ -741,7 +801,9 @@ class MoonmarkKeyboardView(
         if (pressedKey != null &&
             popupKey == null &&
             !visualConfig.liteMode &&
-            pressedKey.spec.action == KeyAction.CHAR
+            runtimeState.page != KeyboardPage.CLIPBOARD &&
+            pressedKey.spec.action == KeyAction.CHAR &&
+            pressedKey.spec.output.isNotEmpty()
         ) {
             drawKeyPreviewOverlay(canvas, pressedKey, cornerR)
         }
@@ -870,6 +932,7 @@ class MoonmarkKeyboardView(
                 downX = x
                 downY = y
                 isSpaceTrackpad = false
+                pixelSwipeConsumed = false
                 backspaceWordDeleted = false
                 backspaceRepeatFired = false
                 dismissPopup()
@@ -899,11 +962,11 @@ class MoonmarkKeyboardView(
                             trackpadLastX = x
                         }
                         KeyAction.SWITCH_LANGUAGE -> {
-                            handler.postDelayed(longPressRunnable, 420L)
+                            handler.postDelayed(longPressRunnable, (visualConfig.longPressDelayMs + 60).toLong())
                         }
                         else -> {
                             if (hitKey.spec.alternates.isNotEmpty()) {
-                                handler.postDelayed(longPressRunnable, 360L)
+                                handler.postDelayed(longPressRunnable, visualConfig.longPressDelayMs.toLong())
                             }
                         }
                     }
@@ -938,7 +1001,7 @@ class MoonmarkKeyboardView(
 
                 val current = activeKey ?: return true
 
-                // 2. Spacebar horizontal slide cursor trackpad
+                // 2. Spacebar horizontal slide cursor trackpad (Shift + Space drag = text selection!)
                 if (current.spec.action == KeyAction.SPACE) {
                     val totalDx = x - downX
                     if (!isSpaceTrackpad && abs(totalDx) >= 16f * dp) {
@@ -953,10 +1016,32 @@ class MoonmarkKeyboardView(
                             val steps = (stepDx / stepPx).toInt()
                             if (steps != 0) {
                                 trackpadLastX += steps * stepPx
-                                listener.onCursorMove(steps)
+                                if (runtimeState.shiftState != ShiftState.OFF) {
+                                    listener.onCursorSelectMove(steps)
+                                } else {
+                                    listener.onCursorMove(steps)
+                                }
                             }
                         }
                     }
+                    return true
+                }
+
+                // 2b. Horizontal swipe inside PIXEL_SYMBOLS flips emoji/symbol pages smoothly
+                if (runtimeState.page == KeyboardPage.PIXEL_SYMBOLS &&
+                    current.spec.action == KeyAction.CHAR &&
+                    !pixelSwipeConsumed &&
+                    abs(x - downX) >= 48f * dp
+                ) {
+                    pixelSwipeConsumed = true
+                    activeKey = null
+                    listener.onKeyFeedback(isAction = false)
+                    if (x < downX) {
+                        listener.onActionTriggered(KeyAction.PIXEL_PAGE_NEXT)
+                    } else {
+                        listener.onActionTriggered(KeyAction.PIXEL_PAGE_PREV)
+                    }
+                    invalidate()
                     return true
                 }
 
@@ -1027,15 +1112,16 @@ class MoonmarkKeyboardView(
                 backspaceWordDeleted = false
                 backspaceRepeatFired = false
 
-                if (key != null) {
+                if (key != null && !pixelSwipeConsumed) {
                     when (key.spec.action) {
                         KeyAction.BACKSPACE -> Unit // Already handled on DOWN / repeat / swipe
                         KeyAction.SPACE -> if (!wasTrackpad) listener.onActionTriggered(KeyAction.SPACE)
-                        KeyAction.CHAR -> listener.onCharacterCommitted(key.spec.output)
+                        KeyAction.CHAR -> if (key.spec.output.isNotEmpty()) listener.onCharacterCommitted(key.spec.output)
                         KeyAction.ZWNJ -> listener.onCharacterCommitted(key.spec.output)
                         else -> listener.onActionTriggered(key.spec.action)
                     }
                 }
+                pixelSwipeConsumed = false
                 invalidate()
                 return true
             }
@@ -1274,8 +1360,10 @@ class MoonmarkKeyboardView(
         if (virtualViewId in 0 until topCount) {
             val item = topBarItems[virtualViewId]
             return when {
-                item.pixelCategory != null -> "${item.pixelCategory.label} symbols tab"
+                item.pixelCategory != null -> "${item.pixelCategory.spokenName} tab"
                 item.action == KeyAction.TOGGLE_PIXEL_PANEL -> "Pixel symbols and emoji"
+                item.action == KeyAction.TOGGLE_CLIPBOARD_PANEL -> "Clipboard history drawer"
+                item.action == KeyAction.CLEAR_CLIPBOARD_HISTORY -> "Clear clipboard history"
                 item.action == KeyAction.PASTE_CLIPBOARD -> if (item.isEnabled) "Paste from clipboard" else "Clipboard empty"
                 item.action == KeyAction.CURSOR_LEFT -> "Move cursor left"
                 item.action == KeyAction.CURSOR_RIGHT -> "Move cursor right"

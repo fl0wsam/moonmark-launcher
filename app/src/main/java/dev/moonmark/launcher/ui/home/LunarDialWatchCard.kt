@@ -48,13 +48,19 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.moonmark.launcher.domain.LunarDialMath
+import dev.moonmark.launcher.domain.MoonPhaseLogic
+import dev.moonmark.launcher.model.LunarDialComplication
 import dev.moonmark.launcher.model.LunarDialFaceMode
 import dev.moonmark.launcher.theme.OrbitalStripeColors
 import dev.moonmark.launcher.theme.LauncherPalette
 import dev.moonmark.launcher.theme.LocalLauncherFonts
 import dev.moonmark.launcher.theme.LocalLauncherPalette
+import dev.moonmark.launcher.theme.forBilingualText
 import dev.moonmark.launcher.ui.LauncherUiState
+import dev.moonmark.launcher.ui.LocalFocusTimerFlow
+import dev.moonmark.launcher.ui.LocalTelemetryFlow
 import dev.moonmark.launcher.ui.components.MonoCard
 import dev.moonmark.launcher.ui.components.MonoHardwareKey
 import kotlin.math.PI
@@ -100,6 +106,7 @@ fun OrbitalStripeBar(
 fun LunarDialWatchCard(
     state: LauncherUiState,
     onCycleWatchFace: () -> Unit,
+    onCycleComplication: () -> Unit = {},
     onToggleClockStyle: () -> Unit,
     onSwipeLeft: () -> Unit,
     onSwipeRight: () -> Unit
@@ -108,10 +115,12 @@ fun LunarDialWatchCard(
     val fonts = LocalLauncherFonts.current
     val haptics = LocalHapticFeedback.current
     val settings = state.settings
-    val t = state.telemetry
+    val t by LocalTelemetryFlow.current.collectAsStateWithLifecycle()
     val faceMode = settings.lunarDialFaceMode
+    val complication = settings.lunarDialComplication
 
     val utString = remember(t.hoursMinutes) { LunarDialMath.formatUniversalTime() }
+    val moonPhase = remember(t.dayOfYearLabel, t.currentHour) { MoonPhaseLogic.compute() }
     val secondInt = t.seconds.toIntOrNull() ?: 0
     val handAngles = remember(t.currentHour, t.currentMinute, secondInt) {
         LunarDialMath.computeHandAngles(t.currentHour, t.currentMinute, secondInt)
@@ -353,20 +362,113 @@ fun LunarDialWatchCard(
                     )
                 }
 
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        text = tempLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.telemetryGoldText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = activityLabel,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = palette.ink,
-                        maxLines = 1
-                    )
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    modifier = Modifier
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = "Lunar Dial complication: ${complication.displayName}. Tap to switch."
+                        }
+                        .clickable {
+                            if (settings.hapticsEnabled) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            onCycleComplication()
+                        }
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                ) {
+                    when (complication) {
+                        LunarDialComplication.WEATHER -> {
+                            Text(
+                                text = tempLabel,
+                                style = MaterialTheme.typography.labelSmall.forBilingualText(tempLabel),
+                                color = palette.telemetryGoldText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = activityLabel,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = palette.ink,
+                                maxLines = 1
+                            )
+                        }
+                        LunarDialComplication.MOON_PHASE -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                DotMatrixMoonBadge(
+                                    cycleFraction = moonPhase.cycleFraction,
+                                    size = 14.dp
+                                )
+                                Text(
+                                    text = "${moonPhase.shortCode} ${moonPhase.illuminationPercent}%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.telemetryGoldText,
+                                    maxLines = 1
+                                )
+                            }
+                            Text(
+                                text = String.format(java.util.Locale.US, "AGE %.1fD", moonPhase.ageDays),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = palette.ink,
+                                maxLines = 1
+                            )
+                        }
+                        LunarDialComplication.STEPS -> {
+                            val pct = (stepFraction * 100f).roundToInt().coerceIn(0, 100)
+                            Text(
+                                text = "STEPS // $pct%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.telemetryBlueText,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = "${state.healthUsage.stepsToday}/${settings.dailyStepGoal / 1000}K",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = palette.ink,
+                                maxLines = 1
+                            )
+                        }
+                        LunarDialComplication.AGENDA -> {
+                            val nextEvt = state.agenda.events.firstOrNull()
+                            val evtTitle = nextEvt?.title?.uppercase() ?: "AGENDA CLEAR"
+                            Text(
+                                text = nextEvt?.timeLabel ?: "CAL // NEXT",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.telemetryGoldText,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = evtTitle,
+                                style = MaterialTheme.typography.labelMedium.forBilingualText(evtTitle),
+                                color = palette.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        LunarDialComplication.FOCUS -> {
+                            val focusTimer by LocalFocusTimerFlow.current.collectAsStateWithLifecycle()
+                            Text(
+                                text = when {
+                                    focusTimer.isRunning && focusTimer.isBreakPhase -> "BREAK LIVE"
+                                    focusTimer.isRunning -> "FOCUS LIVE"
+                                    else -> "FOCUS READY"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (focusTimer.isRunning) palette.telemetryRedText else palette.telemetryBlueText,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = focusTimer.formattedRemaining,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = palette.ink,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -639,6 +741,37 @@ private fun DrawScope.drawLunarDial(
             starPath.close()
             drawPath(starPath, color = palette.ink)
             drawCircle(color = OrbitalStripeColors.Red, radius = 2.dp.toPx(), center = Offset(cx, cy))
+        }
+    }
+}
+
+/**
+ * Compact 7x7 dot-matrix Moon Phase disc for the Lunar Dial complication slot.
+ */
+@Composable
+fun DotMatrixMoonBadge(
+    cycleFraction: Float,
+    size: Dp = 14.dp,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalLauncherPalette.current
+    Canvas(modifier = modifier.size(size)) {
+        val grid = 7
+        val cell = this.size.minDimension / grid
+        val dotR = (cell * 0.38f).coerceAtLeast(0.8f)
+        val half = (grid - 1) * 0.5f
+        for (row in 0 until grid) {
+            val ny = (row - half) / (half + 0.35f)
+            for (col in 0 until grid) {
+                val nx = (col - half) / (half + 0.35f)
+                if (nx * nx + ny * ny > 1f) continue
+                val lit = MoonPhaseLogic.isLitAtNormalized(nx, ny, cycleFraction)
+                drawCircle(
+                    color = if (lit) palette.ink else palette.borderStrong.copy(alpha = 0.45f),
+                    radius = if (lit) dotR else dotR * 0.55f,
+                    center = Offset((col + 0.5f) * cell, (row + 0.5f) * cell)
+                )
+            }
         }
     }
 }

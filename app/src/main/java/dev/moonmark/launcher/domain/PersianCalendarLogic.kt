@@ -67,6 +67,51 @@ object PersianCalendarLogic {
         return ShamsiDate(year = jy, month = jm, day = jd)
     }
 
+    /**
+     * Exact mathematical inverse of [fromGregorian], validating month/day bounds via round-trip.
+     */
+    fun toGregorian(jy: Int, jm: Int, jd: Int): LocalDate? {
+        if (jy !in 1200..1700 || jm !in 1..12 || jd !in 1..31) return null
+        val jyAdj = jy + 1595
+        var days = -355668 + (365 * jyAdj) + ((jyAdj / 33) * 8) + (((jyAdj % 33) + 3) / 4) + jd +
+            if (jm < 7) (jm - 1) * 31 else ((jm - 7) * 30) + 186
+        var gy = 400 * (days / 146097)
+        days %= 146097
+        if (days > 36524) {
+            gy += 100 * (--days / 36524)
+            days %= 36524
+            if (days >= 365) days++
+        }
+        gy += 4 * (days / 1461)
+        days %= 1461
+        if (days > 365) {
+            gy += (days - 1) / 365
+            days = (days - 1) % 365
+        }
+        var gd = days + 1
+        val isLeap = (gy % 4 == 0 && gy % 100 != 0) || (gy % 400 == 0)
+        val salA = intArrayOf(0, 31, if (isLeap) 29 else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+        var gm = 1
+        while (gm <= 12 && gd > salA[gm]) {
+            gd -= salA[gm]
+            gm++
+        }
+        val candidate = runCatching { LocalDate.of(gy, gm, gd) }.getOrNull() ?: return null
+        // Verify strict calendar validity (e.g., rejects Esfand 30 on non-leap Shamsi years)
+        val roundTrip = fromGregorian(candidate)
+        return if (roundTrip.year == jy && roundTrip.month == jm && roundTrip.day == jd) candidate else null
+    }
+
+    fun weekdayFullLatin(dow: DayOfWeek): String = when (dow) {
+        DayOfWeek.SATURDAY -> "SHANBEH"
+        DayOfWeek.SUNDAY -> "YEKSHANBEH"
+        DayOfWeek.MONDAY -> "DOSHANBEH"
+        DayOfWeek.TUESDAY -> "SESHANBEH"
+        DayOfWeek.WEDNESDAY -> "CHAHARSHANBEH"
+        DayOfWeek.THURSDAY -> "PANJSHANBEH"
+        DayOfWeek.FRIDAY -> "JOMEH"
+    }
+
     fun formatCompactLatin(date: LocalDate): String {
         val s = fromGregorian(date)
         return String.format(java.util.Locale.US, "%02d %s %04d", s.day, s.monthShortLatin, s.year)

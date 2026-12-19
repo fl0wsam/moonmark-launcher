@@ -5,6 +5,7 @@ import dev.moonmark.launcher.model.AppAliasCodec
 import dev.moonmark.launcher.model.BottomDockMode
 import dev.moonmark.launcher.model.CalendarDisplayMode
 import dev.moonmark.launcher.model.ChecklistCodec
+import dev.moonmark.launcher.model.LunarDialComplication
 import dev.moonmark.launcher.model.LunarDialFaceMode
 import dev.moonmark.launcher.model.DisplayContrastPreset
 import dev.moonmark.launcher.model.DotGridDensity
@@ -16,6 +17,7 @@ import dev.moonmark.launcher.model.HomeFolderCodec
 import dev.moonmark.launcher.model.HomeBackdropMode
 import dev.moonmark.launcher.model.HomeLayoutMode
 import dev.moonmark.launcher.model.HomeWidgetType
+import dev.moonmark.launcher.model.KeyboardHapticStrength
 import dev.moonmark.launcher.model.KeyboardHeightPreset
 import dev.moonmark.launcher.model.KeyboardLanguage
 import dev.moonmark.launcher.model.LauncherIconStyle
@@ -103,6 +105,7 @@ object LauncherBackupCodec {
             "wallpaperShowFrameMarks" to settings.wallpaperShowFrameMarks.toString(),
             "wallpaperInteractiveRipples" to settings.wallpaperInteractiveRipples.toString(),
             "wallpaperAutoSyncStatic" to settings.wallpaperAutoSyncStatic.toString(),
+            "homeWallpaperDimPercent" to settings.homeWallpaperDimPercent.toString(),
             "keyboardDefaultLanguage" to quote(settings.keyboardDefaultLanguage.name),
             "keyboardShowNumberRow" to settings.keyboardShowNumberRow.toString(),
             "keyboardPersianDigits" to settings.keyboardPersianDigits.toString(),
@@ -111,6 +114,9 @@ object LauncherBackupCodec {
             "keyboardHapticsEnabled" to settings.keyboardHapticsEnabled.toString(),
             "keyboardShowDotBackdrop" to settings.keyboardShowDotBackdrop.toString(),
             "keyboardAutoCapitalize" to settings.keyboardAutoCapitalize.toString(),
+            "keyboardCompactPersianRow" to settings.keyboardCompactPersianRow.toString(),
+            "keyboardHapticStrength" to quote(settings.keyboardHapticStrength.name),
+            "keyboardLongPressDelayMs" to settings.keyboardLongPressDelayMs.toString(),
             "calendarDisplayMode" to quote(settings.calendarDisplayMode.name),
             "systemThemeSyncEnabled" to settings.systemThemeSyncEnabled.toString(),
             "systemDayThemeId" to quote(settings.systemDayThemeId.name),
@@ -122,7 +128,8 @@ object LauncherBackupCodec {
             "homePressAction" to quote(settings.homePressAction.name),
             "pinnedShortcuts" to quote(PinnedShortcutCodec.encode(settings.pinnedShortcuts)),
             "homeClockStyle" to quote(settings.homeClockStyle.name),
-            "lunarDialFaceMode" to quote(settings.lunarDialFaceMode.name)
+            "lunarDialFaceMode" to quote(settings.lunarDialFaceMode.name),
+            "lunarDialComplication" to quote(settings.lunarDialComplication.name)
         )
         return buildString {
             appendLine("{")
@@ -280,6 +287,7 @@ object LauncherBackupCodec {
                 wallpaperShowFrameMarks = bool("wallpaperShowFrameMarks", base.wallpaperShowFrameMarks),
                 wallpaperInteractiveRipples = bool("wallpaperInteractiveRipples", base.wallpaperInteractiveRipples),
                 wallpaperAutoSyncStatic = bool("wallpaperAutoSyncStatic", base.wallpaperAutoSyncStatic),
+                homeWallpaperDimPercent = int("homeWallpaperDimPercent", base.homeWallpaperDimPercent).coerceIn(0, 60),
                 keyboardDefaultLanguage = enumOrDefault(fields["keyboardDefaultLanguage"] as? String, base.keyboardDefaultLanguage),
                 keyboardShowNumberRow = bool("keyboardShowNumberRow", base.keyboardShowNumberRow),
                 keyboardPersianDigits = bool("keyboardPersianDigits", base.keyboardPersianDigits),
@@ -288,6 +296,9 @@ object LauncherBackupCodec {
                 keyboardHapticsEnabled = bool("keyboardHapticsEnabled", base.keyboardHapticsEnabled),
                 keyboardShowDotBackdrop = bool("keyboardShowDotBackdrop", base.keyboardShowDotBackdrop),
                 keyboardAutoCapitalize = bool("keyboardAutoCapitalize", base.keyboardAutoCapitalize),
+                keyboardCompactPersianRow = bool("keyboardCompactPersianRow", base.keyboardCompactPersianRow),
+                keyboardHapticStrength = enumOrDefault(fields["keyboardHapticStrength"] as? String, base.keyboardHapticStrength),
+                keyboardLongPressDelayMs = int("keyboardLongPressDelayMs", base.keyboardLongPressDelayMs).coerceIn(200, 600),
                 calendarDisplayMode = enumOrDefault(fields["calendarDisplayMode"] as? String, base.calendarDisplayMode),
                 systemThemeSyncEnabled = bool("systemThemeSyncEnabled", base.systemThemeSyncEnabled),
                 systemDayThemeId = enumOrDefault(fields["systemDayThemeId"] as? String, base.systemDayThemeId),
@@ -300,6 +311,7 @@ object LauncherBackupCodec {
                 pinnedShortcuts = pinnedShortcuts,
                 homeClockStyle = enumOrDefault(fields["homeClockStyle"] as? String, base.homeClockStyle),
                 lunarDialFaceMode = enumOrDefault(fields["lunarDialFaceMode"] as? String, base.lunarDialFaceMode),
+                lunarDialComplication = enumOrDefault(fields["lunarDialComplication"] as? String, base.lunarDialComplication),
                 hasCompletedSetupWizard = true,
                 hasSeededDefaults = true
             )

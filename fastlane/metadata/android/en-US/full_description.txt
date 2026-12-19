@@ -1,0 +1,9 @@
+Moonmark Launcher is a 100% offline-first, minimalist retro-futuristic Android Home Launcher, Procedural Live & Static Wallpaper Engine, and Bilingual System Keyboard (English + Iranian Standard Persian).
+
+Highlights:
+• 8 Signature Themes (Obsidian Dot, Chalk Dot, LCD '94, Amber CRT, Paper E-Ink, Terminal, Lunar Dark, Lunar Chalk) with Android Dark/Light sync.
+• Interactive Lunar Watch Dial with live astronomical Moon Phase engine and customizable right complications (Weather, Moon Phase, Steps, Agenda, Focus Timer).
+• 7 Procedural Wallpapers including Live Astronomical Moon Phase, Lunar Orbit, 1-Bit Bayer Pixel Horizon, Glyph Rings, Terminal Grid, Matrix Rain, and Dot Matrix — plus tunable Home scrim.
+• Bilingual EN / فارسی System Keyboard with Android 11+ Inline Autofill & SMS OTP chips, paged Emoji/Recents drawer, 5-item in-memory private clipboard, compact 11-key Persian row, ZWNJ نیم‌فاصله, and Shift+Space selection.
+• Spotlight 2.0 universal search with calculator, offline unit converter, Shamsi <-> Gregorian date converter, Persian-layout typo rescue, and /torch /focus /theme /vault /lock slash commands.
+• Intentional Detox tools: Friction Keypad Gate, Mindful Break tracker, Private App Vault, and scheduled Work & Night profiles.

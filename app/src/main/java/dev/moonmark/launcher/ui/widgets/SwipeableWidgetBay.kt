@@ -1,5 +1,6 @@
 package dev.moonmark.launcher.ui.widgets
 
+import android.app.DatePickerDialog
 import android.appwidget.AppWidgetHostView
 import android.os.Build
 import android.os.Bundle
@@ -50,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -60,7 +62,12 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.moonmark.launcher.domain.BreakTrackerLogic
+import dev.moonmark.launcher.icon.LocalDynamicIconTime
+import dev.moonmark.launcher.theme.forBilingualText
+import dev.moonmark.launcher.ui.LocalCompassFlow
+import dev.moonmark.launcher.ui.LocalFocusTimerFlow
 import dev.moonmark.launcher.model.AiProviderId
 import dev.moonmark.launcher.model.AiQuotaDefaults
 import dev.moonmark.launcher.model.AiQuotaLogic
@@ -100,6 +107,7 @@ data class WidgetBayCallbacks(
     val onRemoveHabit: (String) -> Unit,
     val onRequestCalendarPermission: () -> Unit,
     val onUpdateCountdown: (String, String) -> Unit,
+    val onSetDailyStepGoal: (Int) -> Unit = {},
     val onRequestActivityPermission: () -> Unit,
     val onOpenUsageAccess: () -> Unit,
     val onToggleTorch: () -> Unit,
@@ -181,7 +189,7 @@ fun SwipeableWidgetBay(
                 val isSelected = pagerState.currentPage == index
                 val hasLivePulse = when (widgetType) {
                     HomeWidgetType.AI_QUOTA -> state.aiQuota.services.any { it.remainingPercent <= 20 || it.daysUntilRenewal <= 3 }
-                    HomeWidgetType.FOCUS_POMODORO -> state.focusTimer.isRunning
+                    HomeWidgetType.FOCUS_POMODORO -> state.isFocusRunning
                     HomeWidgetType.MEDIA_DECK -> state.media.isPlaying
                     HomeWidgetType.HARDWARE_CONTROLS -> state.hardware.torchOn
                     else -> false
@@ -295,9 +303,9 @@ private fun AiQuotaCard(
     var editingProvider by remember { mutableStateOf(AiProviderId.CLAUDE) }
     var syncUrlDraft by remember(settings.aiQuotaSyncUrl) { mutableStateOf(settings.aiQuotaSyncUrl) }
 
-    val fallbackStatuses = remember(settings.aiServices, state.telemetry.dayOfYearLabel) {
+    val today = LocalDynamicIconTime.current.date
+    val fallbackStatuses = remember(settings.aiServices, today) {
         val nowMs = System.currentTimeMillis()
-        val today = LocalDate.now()
         settings.aiServices.map { cfg ->
             AiQuotaLogic.computeStatus(
                 config = cfg,
@@ -727,7 +735,8 @@ private fun WeatherWorldClockCard(
     var showCitySearch by remember { mutableStateOf(false) }
     var cityInput by remember { mutableStateOf("") }
 
-    val worldTime = remember(state.telemetry.hoursMinutes, settings.worldClockZoneId, settings.use24HourClock) {
+    val iconTime = LocalDynamicIconTime.current
+    val worldTime = remember(iconTime.hour, iconTime.minute, settings.worldClockZoneId, settings.use24HourClock) {
         runCatching {
             val zdt = ZonedDateTime.now(ZoneId.of(settings.worldClockZoneId))
             val pattern = if (settings.use24HourClock) "HH:mm" else "hh:mm a"
@@ -922,7 +931,7 @@ private fun HabitsMatrixCard(
 ) {
     val palette = LocalLauncherPalette.current
     val settings = state.settings
-    val today = remember(state.telemetry.dayOfYearLabel) { LocalDate.now() }
+    val today = LocalDynamicIconTime.current.date
     val habits = settings.habits
     val doneToday = habits.count { HabitLogic.isCompletedOn(it, today) }
 
@@ -1080,7 +1089,7 @@ private fun HabitMatrixRow(
         )
         Text(
             text = habit.title,
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelMedium.forBilingualText(habit.title),
             color = if (checked) palette.ink else palette.inkMuted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -1136,12 +1145,16 @@ private fun CalendarCountdownCard(
     val palette = LocalLauncherPalette.current
     val fonts = LocalLauncherFonts.current
     val settings = state.settings
-    val today = remember(state.telemetry.dayOfYearLabel) { LocalDate.now() }
+    val today = LocalDynamicIconTime.current.date
     val daysLeft = CountdownLogic.daysRemaining(settings.countdownTargetIsoDate, today)
     val badge = CountdownLogic.formatBadge(daysLeft)
+    val context = LocalContext.current
 
     var showEdit by remember { mutableStateOf(false) }
     var draftTitle by remember(settings.countdownTitle) { mutableStateOf(settings.countdownTitle) }
+    val currentTargetDate = remember(settings.countdownTargetIsoDate, today) {
+        runCatching { LocalDate.parse(settings.countdownTargetIsoDate) }.getOrDefault(today.plusDays(14))
+    }
 
     MonoCard(
         modifier = Modifier.fillMaxWidth(),
@@ -1167,7 +1180,7 @@ private fun CalendarCountdownCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = settings.countdownTitle,
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.titleSmall.forBilingualText(settings.countdownTitle),
                         color = palette.ink,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -1212,7 +1225,9 @@ private fun CalendarCountdownCard(
                         value = draftTitle,
                         onValueChange = { draftTitle = it },
                         singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = palette.ink),
+                        textStyle = MaterialTheme.typography.bodyMedium
+                            .forBilingualText(draftTitle)
+                            .copy(color = palette.ink),
                         cursorBrush = SolidColor(palette.accent),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1233,6 +1248,51 @@ private fun CalendarCountdownCard(
                             modifier = Modifier.weight(1f)
                         )
                     }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    MonoHardwareKey(
+                        label = "-1D",
+                        onClick = {
+                            callbacks.onPlayKeySound()
+                            callbacks.onUpdateCountdown(draftTitle, currentTargetDate.minusDays(1).toString())
+                        },
+                        compact = true,
+                        hapticsEnabled = settings.hapticsEnabled
+                    )
+                    MonoHardwareKey(
+                        label = "+1D",
+                        onClick = {
+                            callbacks.onPlayKeySound()
+                            callbacks.onUpdateCountdown(draftTitle, currentTargetDate.plusDays(1).toString())
+                        },
+                        compact = true,
+                        hapticsEnabled = settings.hapticsEnabled
+                    )
+                    MonoHardwareKey(
+                        label = "PICK DATE",
+                        onClick = {
+                            callbacks.onPlayKeySound()
+                            runCatching {
+                                DatePickerDialog(
+                                    context,
+                                    { _, year, monthZero, day ->
+                                        val picked = LocalDate.of(year, monthZero + 1, day)
+                                        callbacks.onUpdateCountdown(draftTitle, picked.toString())
+                                    },
+                                    currentTargetDate.year,
+                                    currentTargetDate.monthValue - 1,
+                                    currentTargetDate.dayOfMonth
+                                ).show()
+                            }
+                        },
+                        filled = true,
+                        compact = true,
+                        hapticsEnabled = settings.hapticsEnabled,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
         }
@@ -1283,9 +1343,10 @@ private fun CalendarCountdownCard(
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.accent
                         )
+                        val evTitle = ev.title.uppercase()
                         Text(
-                            text = ev.title.uppercase(),
-                            style = MaterialTheme.typography.labelMedium,
+                            text = evTitle,
+                            style = MaterialTheme.typography.labelMedium.forBilingualText(evTitle),
                             color = palette.ink,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1320,11 +1381,41 @@ private fun PedometerScreenTimeCard(
         ) {
             // Left: Pedometer
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "STEPS // GOAL ${stepGoal / 1000}K",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.inkMuted
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "STEPS // ${stepGoal / 1000}K",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.inkMuted
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "[-]",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (stepGoal > 1000) palette.accentText else palette.inkMuted,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable(enabled = stepGoal > 1000) {
+                                    callbacks.onSetDailyStepGoal(stepGoal - 1000)
+                                }
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                        )
+                        Text(
+                            text = "[+]",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (stepGoal < 50000) palette.accentText else palette.inkMuted,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable(enabled = stepGoal < 50000) {
+                                    callbacks.onSetDailyStepGoal(stepGoal + 1000)
+                                }
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                        )
+                    }
+                }
                 Spacer(modifier = Modifier.height(4.dp))
                 if (!health.hasActivityPermission && health.hasStepSensor) {
                     Text(
@@ -1544,7 +1635,7 @@ private fun FocusPomodoroCard(
 ) {
     val palette = LocalLauncherPalette.current
     val fonts = LocalLauncherFonts.current
-    val timer = state.focusTimer
+    val timer by LocalFocusTimerFlow.current.collectAsStateWithLifecycle()
     val settings = state.settings
 
     MonoCard(
@@ -1652,7 +1743,7 @@ private fun FocusPomodoroCard(
 private fun PixelCompassCard(state: LauncherUiState) {
     val palette = LocalLauncherPalette.current
     val fonts = LocalLauncherFonts.current
-    val c = state.compass
+    val c by LocalCompassFlow.current.collectAsStateWithLifecycle()
 
     MonoCard(
         modifier = Modifier.fillMaxWidth(),
@@ -1725,16 +1816,18 @@ private fun MediaDeckCard(
         ) {
             DotStatusIndicator(active = media.isPlaying, size = 8.dp)
             Column(modifier = Modifier.weight(1f)) {
+                val mediaTitle = media.title.uppercase()
+                val mediaArtist = media.artist.uppercase()
                 Text(
-                    text = media.title.uppercase(),
-                    style = MaterialTheme.typography.titleSmall,
+                    text = mediaTitle,
+                    style = MaterialTheme.typography.titleSmall.forBilingualText(mediaTitle),
                     color = palette.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = media.artist.uppercase(),
-                    style = MaterialTheme.typography.labelSmall,
+                    text = mediaArtist,
+                    style = MaterialTheme.typography.labelSmall.forBilingualText(mediaArtist),
                     color = palette.inkMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -1939,9 +2032,11 @@ private fun ChecklistDeckCard(
                         )
                         Text(
                             text = item.text,
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                textDecoration = if (item.completed) TextDecoration.LineThrough else TextDecoration.None
-                            ),
+                            style = MaterialTheme.typography.bodyMedium
+                                .forBilingualText(item.text)
+                                .copy(
+                                    textDecoration = if (item.completed) TextDecoration.LineThrough else TextDecoration.None
+                                ),
                             color = if (item.completed) palette.inkMuted else palette.ink,
                             modifier = Modifier.weight(1f),
                             maxLines = 1,

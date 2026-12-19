@@ -7,7 +7,8 @@ enum class KeyboardPage {
     SYMBOLS_1,
     SYMBOLS_2,
     NUMERIC,
-    PIXEL_SYMBOLS
+    PIXEL_SYMBOLS,
+    CLIPBOARD
 }
 
 enum class ShiftState {
@@ -16,11 +17,21 @@ enum class ShiftState {
     CAPS_LOCK
 }
 
-enum class PixelSymbolCategory(val label: String, val labelFa: String) {
-    GLYPH("GLYPH", "نماد"),
-    ARROW("ARROW", "فلش"),
-    KAOMOJI("MOJI", "شکلک"),
-    EMOJI("EMOJI", "ایموجی")
+enum class PixelSymbolCategory(
+    val label: String,
+    val labelFa: String,
+    val spokenName: String,
+    val isEmojiTab: Boolean = false
+) {
+    RECENTS("★", "★", "Recent symbols and emojis", isEmojiTab = false),
+    GLYPH("■", "■", "Pixel glyphs", isEmojiTab = false),
+    ARROW("→", "→", "Arrows", isEmojiTab = false),
+    KAOMOJI("^_^", "^_^", "Kaomoji", isEmojiTab = false),
+    SMILEYS("😀", "😀", "Smileys", isEmojiTab = true),
+    HANDS("👍", "👍", "Hands and gestures", isEmojiTab = true),
+    HEARTS("❤", "❤", "Hearts and symbols", isEmojiTab = true),
+    OBJECTS("🌙", "🌙", "Objects and space", isEmojiTab = true),
+    FLAGS("🏁", "🏁", "Flags", isEmojiTab = true)
 }
 
 enum class KeyAction {
@@ -34,6 +45,10 @@ enum class KeyAction {
     SWITCH_PAGE_SYMBOLS_1,
     SWITCH_PAGE_SYMBOLS_2,
     TOGGLE_PIXEL_PANEL,
+    PIXEL_PAGE_PREV,
+    PIXEL_PAGE_NEXT,
+    TOGGLE_CLIPBOARD_PANEL,
+    CLEAR_CLIPBOARD_HISTORY,
     TOGGLE_PERSIAN_DIGITS,
     ZWNJ,
     CURSOR_LEFT,
@@ -61,8 +76,12 @@ data class KeyboardRuntimeState(
     val page: KeyboardPage = KeyboardPage.ALPHA,
     val shiftState: ShiftState = ShiftState.OFF,
     val pixelCategory: PixelSymbolCategory = PixelSymbolCategory.GLYPH,
+    val pixelPageIndex: Int = 0,
+    val recentEmojis: List<String> = emptyList(),
+    val clipboardHistory: List<String> = emptyList(),
     val persianDigitsEnabled: Boolean = true,
     val showNumberRow: Boolean = true,
+    val compactPersianRow: Boolean = false,
     val enterLabel: String = "RET",
     val fieldSupportsAutoCap: Boolean = true,
     val forceAsciiNumeric: Boolean = false,

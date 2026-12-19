@@ -83,7 +83,7 @@ class MoonmarkWallpaperService : WallpaperService() {
         private fun startSettingsObserver() {
             if (settingsJob?.isActive == true) return
             settingsJob = scope.launch {
-                settingsRepo.settingsFlow.collectLatest { settings ->
+                settingsRepo.wallpaperSettingsFlow.collectLatest { settings ->
                     latestSettings = settings
                     refreshConfigFromSettings(settings)
                     if (visible) {

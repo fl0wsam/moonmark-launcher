@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">مون‌مارک</string>
+    <string name="notification_listener_label">خلاصه اعلان‌ها و رسانه مون‌مارک</string>
+    <string name="lock_service_label">قفل صفحه با دوبار ضربه مون‌مارک</string>
+    <string name="lock_service_description">به لانچر مون‌مارک اجازه می‌دهد با دوبار ضربه صفحه را قفل کند؛ بدون خواندن محتوای صفحه یا اطلاعات شخصی.</string>
+    <string name="wallpaper_label">تصویر زمینه زنده مون‌مارک</string>
+    <string name="wallpaper_description">تصاویر زمینه رویه‌ای ماتریس نقطه‌ای، حلقه‌های مداری، افق پیکسلی و فاز ماه زنده همگام با تم فعال مون‌مارک.</string>
+    <string name="keyboard_label">صفحه‌کلید مون‌مارک</string>
+    <string name="keyboard_subtype_en">MOONMARK // انگلیسی (QWERTY)</string>
+    <string name="keyboard_subtype_fa">MOONMARK // فارسی (استاندارد)</string>
+    <string name="action_home">خانه</string>
+    <string name="action_all_apps">همه برنامه‌ها</string>
+    <string name="action_find">جستجو</string>
+    <string name="action_settings">تنظیمات</string>
+    <string name="action_undo">بازگردانی</string>
+    <string name="label_private_vault">گاو‌صندوق خصوصی</string>
+    <string name="label_quiet_digest">خلاصه اعلان‌ها</string>
+    <string name="label_spotlight_hint">برنامه‌ها، ماشین‌حساب، تبدیل تاریخ، /torch...</string>
+</resources>

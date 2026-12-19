@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.moonmark.launcher.domain.FrictionGateLogic
 import dev.moonmark.launcher.icon.AppIconCache
+import dev.moonmark.launcher.theme.forBilingualText
 import dev.moonmark.launcher.model.AppEntry
 import dev.moonmark.launcher.model.FolderGlyph
 import dev.moonmark.launcher.model.FrictionMode
@@ -495,9 +496,10 @@ fun CompactFolderTile(
                 )
             }
         }
+        val compactTitle = "${folder.title} [$appCount]"
         Text(
-            text = "${folder.title} [$appCount]",
-            style = MaterialTheme.typography.labelSmall,
+            text = compactTitle,
+            style = MaterialTheme.typography.labelSmall.forBilingualText(compactTitle),
             color = palette.ink,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -993,9 +995,10 @@ fun NotificationDigestOverlay(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    val appLabelUp = summary.appLabel.uppercase()
                                     Text(
-                                        text = summary.appLabel.uppercase(),
-                                        style = MaterialTheme.typography.labelLarge,
+                                        text = appLabelUp,
+                                        style = MaterialTheme.typography.labelLarge.forBilingualText(appLabelUp),
                                         color = palette.ink,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -1010,7 +1013,7 @@ fun NotificationDigestOverlay(
                                 if (summary.latestTitle.isNotBlank()) {
                                     Text(
                                         text = summary.latestTitle,
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = MaterialTheme.typography.labelSmall.forBilingualText(summary.latestTitle),
                                         color = palette.ink,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -1019,7 +1022,7 @@ fun NotificationDigestOverlay(
                                 if (summary.latestPreview.isNotBlank()) {
                                     Text(
                                         text = summary.latestPreview,
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = MaterialTheme.typography.labelSmall.forBilingualText(summary.latestPreview),
                                         color = palette.inkMuted,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis

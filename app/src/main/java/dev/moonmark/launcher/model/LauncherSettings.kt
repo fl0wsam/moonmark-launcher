@@ -87,6 +87,7 @@ data class LauncherSettings(
     val wallpaperShowFrameMarks: Boolean = true,
     val wallpaperInteractiveRipples: Boolean = true,
     val wallpaperAutoSyncStatic: Boolean = false,
+    val homeWallpaperDimPercent: Int = 0,
     // Moonmark System Keyboard
     val keyboardDefaultLanguage: KeyboardLanguage = KeyboardLanguage.EN,
     val keyboardShowNumberRow: Boolean = true,
@@ -96,6 +97,10 @@ data class LauncherSettings(
     val keyboardHapticsEnabled: Boolean = true,
     val keyboardShowDotBackdrop: Boolean = true,
     val keyboardAutoCapitalize: Boolean = true,
+    val keyboardCompactPersianRow: Boolean = false,
+    val keyboardHapticStrength: KeyboardHapticStrength = KeyboardHapticStrength.TICK,
+    val keyboardLongPressDelayMs: Int = 360,
+    val keyboardRecentEmojis: List<String> = emptyList(),
     // Pro Launcher Features
     val calendarDisplayMode: CalendarDisplayMode = CalendarDisplayMode.GREGORIAN,
     val systemThemeSyncEnabled: Boolean = false,
@@ -112,7 +117,8 @@ data class LauncherSettings(
     val hasCompletedSetupWizard: Boolean = false,
     // Lunar Orbital Dial & Flight Deck Edition
     val homeClockStyle: HomeClockStyle = HomeClockStyle.DIGITAL_MATRIX,
-    val lunarDialFaceMode: LunarDialFaceMode = LunarDialFaceMode.INSTRUMENT
+    val lunarDialFaceMode: LunarDialFaceMode = LunarDialFaceMode.INSTRUMENT,
+    val lunarDialComplication: LunarDialComplication = LunarDialComplication.WEATHER
 ) {
     /**
      * Dynamic essentials cap: 20 when Widget Bay is active,

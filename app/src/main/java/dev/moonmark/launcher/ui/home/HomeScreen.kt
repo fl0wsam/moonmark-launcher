@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.moonmark.launcher.domain.ActiveScheduleProfile
 import dev.moonmark.launcher.domain.BreakTrackerLogic
 import dev.moonmark.launcher.domain.FrictionGateLogic
@@ -77,6 +78,8 @@ import dev.moonmark.launcher.ui.components.DotStatusIndicator
 import dev.moonmark.launcher.ui.components.MonoCard
 import dev.moonmark.launcher.ui.components.MoonmarkWallpaperCanvas
 import dev.moonmark.launcher.ui.components.MonoHardwareKey
+import dev.moonmark.launcher.theme.forBilingualText
+import dev.moonmark.launcher.ui.LocalTelemetryFlow
 import dev.moonmark.launcher.ui.components.PixelAppIcon
 import dev.moonmark.launcher.ui.components.PixelDivider
 import dev.moonmark.launcher.ui.components.PixelProgressBar
@@ -109,6 +112,7 @@ fun HomeScreen(
     onToggleLayoutMode: () -> Unit,
     onToggleClockStyle: () -> Unit = {},
     onCycleLunarDialFace: () -> Unit = {},
+    onCycleLunarDialComplication: () -> Unit = {},
     onDispatchGesture: (GestureAction) -> Unit,
     onVisibleWidgetChanged: (HomeWidgetType?) -> Unit = {},
     isOccluded: Boolean = false,
@@ -234,6 +238,13 @@ fun HomeScreen(
             }
             HomeBackdropMode.SYSTEM_LIVE -> Unit
         }
+        if (settings.homeBackdropMode != HomeBackdropMode.CLASSIC_DOTS && settings.homeWallpaperDimPercent > 0) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(palette.background.copy(alpha = (settings.homeWallpaperDimPercent / 100f).coerceIn(0f, 0.7f)))
+            )
+        }
 
         Column(
             modifier = Modifier
@@ -246,7 +257,7 @@ fun HomeScreen(
             TopStatusStrip(
                 themeCode = state.effectivePolicy.effectiveThemeId.shortCode,
                 frictionActive = state.effectivePolicy.effectiveFrictionMode != FrictionMode.OFF,
-                focusLockActive = state.focusTimer.isRunning && !state.focusTimer.isBreakPhase && settings.focusLockEnabled,
+                focusLockActive = state.isFocusLockActive,
                 activeProfile = state.effectivePolicy.activeProfile,
                 unreadCount = if (settings.showNotificationDots) state.notifications.totalUnread else 0,
                 hapticsEnabled = settings.hapticsEnabled,
@@ -292,6 +303,7 @@ fun HomeScreen(
                                 LunarDialWatchCard(
                                     state = state,
                                     onCycleWatchFace = onCycleLunarDialFace,
+                                    onCycleComplication = onCycleLunarDialComplication,
                                     onToggleClockStyle = onToggleClockStyle,
                                     onSwipeLeft = { onDispatchGesture(settings.swipeLeftAction) },
                                     onSwipeRight = { onDispatchGesture(settings.swipeRightAction) }
@@ -368,6 +380,7 @@ fun HomeScreen(
                             LunarDialWatchCard(
                                 state = state,
                                 onCycleWatchFace = onCycleLunarDialFace,
+                                onCycleComplication = onCycleLunarDialComplication,
                                 onToggleClockStyle = onToggleClockStyle,
                                 onSwipeLeft = { onDispatchGesture(settings.swipeLeftAction) },
                                 onSwipeRight = { onDispatchGesture(settings.swipeRightAction) }
@@ -544,7 +557,7 @@ private fun ClockDashboardCard(
 ) {
     val palette = LocalLauncherPalette.current
     val fonts = LocalLauncherFonts.current
-    val t = state.telemetry
+    val t by LocalTelemetryFlow.current.collectAsStateWithLifecycle()
     var dragX by remember { mutableFloatStateOf(0f) }
     val currentSwipeLeft by rememberUpdatedState(onSwipeLeft)
     val currentSwipeRight by rememberUpdatedState(onSwipeRight)
@@ -654,9 +667,9 @@ private fun TelemetryRow(
 ) {
     val palette = LocalLauncherPalette.current
     val fonts = LocalLauncherFonts.current
-    val t = state.telemetry
+    val t by LocalTelemetryFlow.current.collectAsStateWithLifecycle()
     val settings = state.settings
-    val focusLockActive = state.focusTimer.isRunning && !state.focusTimer.isBreakPhase && settings.focusLockEnabled
+    val focusLockActive = state.isFocusLockActive
     val maxBreakText = if (settings.longestBreakMinutes > 0L) {
         BreakTrackerLogic.formatDuration(settings.longestBreakMinutes)
     } else {
@@ -802,7 +815,7 @@ private fun EssentialsDeck(
     val palette = LocalLauncherPalette.current
     val settings = state.settings
     val haptics = LocalHapticFeedback.current
-    val focusLockActive = state.focusTimer.isRunning && !state.focusTimer.isBreakPhase && settings.focusLockEnabled
+    val focusLockActive = state.isFocusLockActive
     val unreadCounts = state.notifications.countsByPackage
     var reorderMode by remember { mutableStateOf(false) }
 
@@ -1139,9 +1152,10 @@ private fun EssentialsDeck(
                                     dynamicIconsEnabled = settings.dynamicIconsEnabled,
                                     calendarMode = settings.calendarDisplayMode
                                 )
+                                val gridAppLabel = settings.displayLabelFor(app).uppercase()
                                 Text(
-                                    text = settings.displayLabelFor(app).uppercase(),
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = gridAppLabel,
+                                    style = MaterialTheme.typography.labelSmall.forBilingualText(gridAppLabel),
                                     color = palette.ink,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -1235,9 +1249,10 @@ private fun EssentialsDeck(
                             dynamicIconsEnabled = settings.dynamicIconsEnabled,
                             calendarMode = settings.calendarDisplayMode
                         )
+                        val listAppLabel = settings.displayLabelFor(app).uppercase()
                         Text(
-                            text = settings.displayLabelFor(app).uppercase(),
-                            style = MaterialTheme.typography.titleSmall,
+                            text = listAppLabel,
+                            style = MaterialTheme.typography.titleSmall.forBilingualText(listAppLabel),
                             color = palette.ink,
                             modifier = Modifier.weight(1f),
                             maxLines = 1,
@@ -1306,9 +1321,7 @@ private fun BottomHardwareDock(
             val screenWidthDp = LocalConfiguration.current.screenWidthDp
             val dockLimit = if (screenWidthDp < 395) 3 else 4
             val dockApps = state.pinnedApps.take(dockLimit)
-            val focusLockActive = state.focusTimer.isRunning &&
-                !state.focusTimer.isBreakPhase &&
-                settings.focusLockEnabled
+            val focusLockActive = state.isFocusLockActive
             Row(
                 modifier = Modifier
                     .widthIn(max = maxWidthDp.dp)

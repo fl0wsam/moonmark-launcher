@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.MaterialTheme
@@ -24,14 +26,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.moonmark.launcher.model.HomeBackdropMode
+import dev.moonmark.launcher.model.KeyboardHapticStrength
 import dev.moonmark.launcher.model.KeyboardHeightPreset
 import dev.moonmark.launcher.model.KeyboardLanguage
 import dev.moonmark.launcher.model.WallpaperStyle
 import dev.moonmark.launcher.model.WallpaperTarget
 import dev.moonmark.launcher.theme.LocalLauncherPalette
+import dev.moonmark.launcher.theme.forBilingualText
 import dev.moonmark.launcher.ui.LauncherUiState
 import dev.moonmark.launcher.ui.components.DotStatusIndicator
 import dev.moonmark.launcher.ui.components.MonoCard
@@ -45,6 +50,7 @@ fun WallpaperStudioCard(
     state: LauncherUiState,
     onSelectStyle: (WallpaperStyle) -> Unit,
     onSelectHomeBackdropMode: (HomeBackdropMode) -> Unit,
+    onSelectHomeWallpaperDim: (Int) -> Unit = {},
     onUpdateFlags: (showFrameMarks: Boolean?, interactiveRipples: Boolean?, autoSyncStatic: Boolean?) -> Unit,
     onOpenLiveWallpaperPicker: () -> Unit,
     onApplyStaticWallpaper: (WallpaperTarget) -> Unit
@@ -263,6 +269,31 @@ fun WallpaperStudioCard(
             color = palette.inkMuted
         )
 
+        if (settings.homeBackdropMode != HomeBackdropMode.CLASSIC_DOTS) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "HOME WALLPAPER DIM SCRIM (${settings.homeWallpaperDimPercent}%)",
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.inkMuted
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                listOf(0, 15, 30, 45, 60).forEach { pct ->
+                    MonoHardwareKey(
+                        label = "${pct}%",
+                        onClick = { onSelectHomeWallpaperDim(pct) },
+                        filled = settings.homeWallpaperDimPercent == pct,
+                        compact = true,
+                        hapticsEnabled = settings.hapticsEnabled,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
         Spacer(modifier = Modifier.height(8.dp))
         StudioToggleRow(
             title = "CORNER FRAME MARKS & THEME TAG",
@@ -295,6 +326,11 @@ fun KeyboardStudioCard(
         showDotBackdrop: Boolean?,
         autoCapitalize: Boolean?
     ) -> Unit,
+    onUpdateErgonomics: (
+        compactPersianRow: Boolean?,
+        hapticStrength: KeyboardHapticStrength?,
+        longPressDelayMs: Int?
+    ) -> Unit = { _, _, _ -> },
     onOpenEnableKeyboardSettings: () -> Unit,
     onOpenKeyboardPicker: () -> Unit
 ) {
@@ -388,16 +424,19 @@ fun KeyboardStudioCard(
                     .padding(horizontal = 12.dp, vertical = 10.dp)
             ) {
                 if (testInputText.isEmpty()) {
+                    val hint = "TAP TO TYPE HERE // سلام MOONMARK..."
                     Text(
-                        text = "TAP TO TYPE HERE // سلام MOONMARK...",
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = hint,
+                        style = MaterialTheme.typography.bodyMedium.forBilingualText(hint),
                         color = palette.inkMuted
                     )
                 }
                 BasicTextField(
                     value = testInputText,
                     onValueChange = { testInputText = it },
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = palette.ink),
+                    textStyle = MaterialTheme.typography.bodyMedium
+                        .forBilingualText(testInputText)
+                        .copy(color = palette.ink),
                     cursorBrush = SolidColor(palette.accent),
                     singleLine = false,
                     maxLines = 2,
@@ -495,12 +534,63 @@ fun KeyboardStudioCard(
             checked = settings.keyboardAutoCapitalize,
             onToggle = { onUpdateFlags(null, null, null, null, null, !settings.keyboardAutoCapitalize) }
         )
+        StudioToggleRow(
+            title = "COMPACT 11-KEY PERSIAN ROW (WIDER KEYS)",
+            checked = settings.keyboardCompactPersianRow,
+            onToggle = { onUpdateErgonomics(!settings.keyboardCompactPersianRow, null, null) }
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = "HAPTIC STRENGTH",
+            style = MaterialTheme.typography.labelMedium,
+            color = palette.inkMuted
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            KeyboardHapticStrength.entries.forEach { strength ->
+                MonoHardwareKey(
+                    label = strength.shortCode,
+                    onClick = { onUpdateErgonomics(null, strength, null) },
+                    filled = settings.keyboardHapticStrength == strength,
+                    compact = true,
+                    hapticsEnabled = settings.hapticsEnabled,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = "LONG-PRESS POPUP DELAY (${settings.keyboardLongPressDelayMs} MS)",
+            style = MaterialTheme.typography.labelMedium,
+            color = palette.inkMuted
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(250, 360, 500).forEach { delayMs ->
+                MonoHardwareKey(
+                    label = "${delayMs}MS",
+                    onClick = { onUpdateErgonomics(null, null, delayMs) },
+                    filled = settings.keyboardLongPressDelayMs == delayMs,
+                    compact = true,
+                    hapticsEnabled = settings.hapticsEnabled,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
 
         Spacer(modifier = Modifier.height(8.dp))
         PixelDivider()
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "PRO GESTURES: SLIDE SPACE = CURSOR TRACKPAD // SWIPE ⌫ LEFT = DELETE WORD // HOLD KEYS = آ ژ ؟ ، ACCENTS // 1-TAP نیم = ZWNJ",
+            text = "PRO GESTURES: SLIDE SPACE = CURSOR // SHIFT+SPACE = SELECT // SWIPE ⌫ = WORD DEL // TAP CLIP = 5-ITEM DRAWER // HOLD LANG = IME",
             style = MaterialTheme.typography.labelSmall,
             color = palette.inkMuted
         )
@@ -517,7 +607,8 @@ private fun StudioToggleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onToggle)
+            .heightIn(min = 48.dp)
+            .toggleable(value = checked, role = Role.Switch, onValueChange = { onToggle() })
             .padding(vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
@@ -531,7 +622,7 @@ private fun StudioToggleRow(
         Text(
             text = if (checked) "[ ON ]" else "[OFF]",
             style = MaterialTheme.typography.labelLarge,
-            color = if (checked) palette.accent else palette.inkMuted
+            color = if (checked) palette.accentText else palette.inkMuted
         )
     }
 }

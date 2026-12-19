@@ -72,7 +72,7 @@ object WallpaperMath {
                 WallpaperStyle.MATRIX_RAIN -> 110L
                 WallpaperStyle.TERMINAL_GRID -> 100L
                 WallpaperStyle.GLYPH_RINGS, WallpaperStyle.LUNAR_ORBIT -> 120L
-                WallpaperStyle.DOT_MATRIX, WallpaperStyle.PIXEL_HORIZON -> 0L
+                WallpaperStyle.DOT_MATRIX, WallpaperStyle.PIXEL_HORIZON, WallpaperStyle.LUNAR_PHASE -> 0L
             }
         }
         return when (style) {
@@ -81,6 +81,7 @@ object WallpaperMath {
             WallpaperStyle.GLYPH_RINGS, WallpaperStyle.LUNAR_ORBIT -> 40L
             WallpaperStyle.DOT_MATRIX -> 50L
             WallpaperStyle.PIXEL_HORIZON -> 65L
+            WallpaperStyle.LUNAR_PHASE -> 85L
         }
     }
 

@@ -61,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.moonmark.launcher.domain.AppFilterLogic
 import dev.moonmark.launcher.domain.FrictionGateLogic
+import dev.moonmark.launcher.domain.SpotlightCommandMatch
 import dev.moonmark.launcher.domain.SpotlightSearchEngine
 import dev.moonmark.launcher.domain.TabletLayoutLogic
 import dev.moonmark.launcher.icon.AppIconCache
@@ -68,6 +69,7 @@ import dev.moonmark.launcher.model.AppCategory
 import dev.moonmark.launcher.model.AppEntry
 import dev.moonmark.launcher.theme.LocalLauncherFonts
 import dev.moonmark.launcher.theme.LocalLauncherPalette
+import dev.moonmark.launcher.theme.forBilingualText
 import dev.moonmark.launcher.ui.LauncherUiState
 import dev.moonmark.launcher.ui.components.DotMatrixBackdrop
 import dev.moonmark.launcher.ui.components.DotStatusIndicator
@@ -93,6 +95,7 @@ fun AppDrawerScreen(
     onSmsContact: (String) -> Unit = {},
     onRequestContactsPermission: () -> Unit = {},
     onToggleWorkProfilePaused: () -> Unit = {},
+    onExecuteCommand: (SpotlightCommandMatch) -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -124,6 +127,15 @@ fun AppDrawerScreen(
 
     val mathResult = remember(state.drawerSearchQuery) {
         SpotlightSearchEngine.evaluateMathExpression(state.drawerSearchQuery)
+    }
+    val unitResult = remember(state.drawerSearchQuery) {
+        SpotlightSearchEngine.evaluateUnitConversion(state.drawerSearchQuery)
+    }
+    val dateResult = remember(state.drawerSearchQuery) {
+        SpotlightSearchEngine.evaluateDateConversion(state.drawerSearchQuery)
+    }
+    val commandMatches = remember(state.drawerSearchQuery) {
+        SpotlightSearchEngine.matchCommands(state.drawerSearchQuery)
     }
 
     val recentApps = remember(state.drawerApps, settings.recentAppKeys) {
@@ -273,7 +285,7 @@ fun AppDrawerScreen(
                 Box(modifier = Modifier.weight(1f)) {
                     if (state.drawerSearchQuery.isEmpty()) {
                         Text(
-                            text = "APPS, 450*1.15, CONTACTS, WEB...",
+                            text = "APPS, 450*1.15, 100 KM TO MI, /TORCH...",
                             style = MaterialTheme.typography.bodyLarge,
                             color = palette.inkMuted,
                             maxLines = 1,
@@ -284,12 +296,19 @@ fun AppDrawerScreen(
                         value = state.drawerSearchQuery,
                         onValueChange = onSearchQueryChange,
                         singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = palette.ink),
+                        textStyle = MaterialTheme.typography.bodyLarge
+                            .forBilingualText(state.drawerSearchQuery)
+                            .copy(color = palette.ink),
                         cursorBrush = SolidColor(palette.accent),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(
                             onSearch = {
                                 if (state.drawerSearchQuery.isBlank()) return@KeyboardActions
+                                val firstCmd = commandMatches.firstOrNull()
+                                if (firstCmd != null) {
+                                    onExecuteCommand(firstCmd)
+                                    return@KeyboardActions
+                                }
                                 val firstApp = state.drawerApps.firstOrNull()
                                 if (firstApp != null) {
                                     onAppClick(firstApp)
@@ -365,8 +384,65 @@ fun AppDrawerScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     if (isSearching) {
-                        // 1. Live Calculator Card
-                        if (mathResult != null) {
+                        // 0. Quick Slash Commands (/torch, /lock, /focus 25, /theme lunar, /vault, /mute, /dial)
+                        if (commandMatches.isNotEmpty()) {
+                            item(key = "spotlight_cmd_hdr") {
+                                Text(
+                                    text = "COMMANDS [${commandMatches.size}]",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.accent,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
+                            }
+                            items(
+                                items = commandMatches,
+                                key = { "cmd_${it.id.name}" }
+                            ) { match ->
+                                val rowShape = RoundedCornerShape(palette.iconCornerRadius)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(rowShape)
+                                        .background(palette.surfaceElevated)
+                                        .border(1.dp, palette.accent, rowShape)
+                                        .clickable { onExecuteCommand(match) }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (match.argument.isNotBlank()) {
+                                                "${match.id.command} ${match.argument.uppercase()} // ${match.id.title}"
+                                            } else {
+                                                "${match.id.command} // ${match.id.title}"
+                                            },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = palette.ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = match.id.description.uppercase(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.inkMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    MonoHardwareKey(
+                                        label = "RUN",
+                                        onClick = { onExecuteCommand(match) },
+                                        accent = true,
+                                        compact = true,
+                                        hapticsEnabled = settings.hapticsEnabled
+                                    )
+                                }
+                            }
+                        }
+
+                        // 1. Live Calculator Card (suppressed when query is an explicit calendar date like 1405/01/01 or 2026-12-19)
+                        if (mathResult != null && dateResult == null) {
                             item(key = "spotlight_calc") {
                                 MonoCard(emphasized = true, contentPadding = PaddingValues(12.dp)) {
                                     Row(
@@ -391,6 +467,83 @@ fun AppDrawerScreen(
                                             label = "COPY",
                                             onClick = {
                                                 clipboard.setText(AnnotatedString(mathResult.formattedValue))
+                                            },
+                                            filled = true,
+                                            compact = true,
+                                            hapticsEnabled = settings.hapticsEnabled
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // 1b. Offline Unit Converter Card
+                        if (unitResult != null) {
+                            item(key = "spotlight_unit") {
+                                MonoCard(emphasized = true, contentPadding = PaddingValues(12.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "UNIT // ${unitResult.inputLabel}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = palette.inkMuted
+                                            )
+                                            Text(
+                                                text = "= ${unitResult.outputValue} ${unitResult.outputUnit}",
+                                                fontFamily = fonts.displayFamily,
+                                                style = MaterialTheme.typography.headlineMedium,
+                                                color = palette.accent
+                                            )
+                                        }
+                                        MonoHardwareKey(
+                                            label = "COPY",
+                                            onClick = {
+                                                clipboard.setText(AnnotatedString("${unitResult.outputValue} ${unitResult.outputUnit}"))
+                                            },
+                                            filled = true,
+                                            compact = true,
+                                            hapticsEnabled = settings.hapticsEnabled
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // 1c. Shamsi <-> Gregorian Date Converter Card
+                        if (dateResult != null) {
+                            item(key = "spotlight_date") {
+                                MonoCard(emphasized = true, contentPadding = PaddingValues(12.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "CAL // ${dateResult.inputLabel}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = palette.inkMuted
+                                            )
+                                            Text(
+                                                text = dateResult.primaryOutput,
+                                                fontFamily = fonts.displayFamily,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = palette.accent
+                                            )
+                                            Text(
+                                                text = dateResult.secondaryOutput,
+                                                style = MaterialTheme.typography.labelSmall.forBilingualText(dateResult.secondaryOutput),
+                                                color = palette.inkMuted
+                                            )
+                                        }
+                                        MonoHardwareKey(
+                                            label = "COPY",
+                                            onClick = {
+                                                clipboard.setText(AnnotatedString(dateResult.primaryOutput))
                                             },
                                             filled = true,
                                             compact = true,
@@ -427,9 +580,10 @@ fun AppDrawerScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
+                                        val contactName = contact.displayName.uppercase()
                                         Text(
-                                            text = contact.displayName.uppercase(),
-                                            style = MaterialTheme.typography.titleSmall,
+                                            text = contactName,
+                                            style = MaterialTheme.typography.titleSmall.forBilingualText(contactName),
                                             color = palette.ink,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -553,9 +707,7 @@ fun AppDrawerScreen(
                                             .horizontalScroll(rememberScrollState()),
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        val focusLockActive = state.focusTimer.isRunning &&
-                                            !state.focusTimer.isBreakPhase &&
-                                            settings.focusLockEnabled
+                                        val focusLockActive = state.isFocusLockActive
                                         recentApps.forEach { app ->
                                             val guarded = FrictionGateLogic.shouldRequireFriction(
                                                 componentKey = app.componentKey,
@@ -593,9 +745,10 @@ fun AppDrawerScreen(
                                                     dynamicIconsEnabled = settings.dynamicIconsEnabled,
                                                     calendarMode = settings.calendarDisplayMode
                                                 )
+                                                val recentLabel = settings.displayLabelFor(app).uppercase()
                                                 Text(
-                                                    text = settings.displayLabelFor(app).uppercase(),
-                                                    style = MaterialTheme.typography.labelSmall,
+                                                    text = recentLabel,
+                                                    style = MaterialTheme.typography.labelSmall.forBilingualText(recentLabel),
                                                     color = palette.ink,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
@@ -774,7 +927,7 @@ private fun DrawerAppRow(
     val settings = state.settings
     val haptics = LocalHapticFeedback.current
     val isPinned = app.componentKey in settings.pinnedComponents
-    val focusLockActive = state.focusTimer.isRunning && !state.focusTimer.isBreakPhase && settings.focusLockEnabled
+    val focusLockActive = state.isFocusLockActive
     val requiresFriction = FrictionGateLogic.shouldRequireFriction(
         componentKey = app.componentKey,
         settings = settings,
@@ -832,7 +985,7 @@ private fun DrawerAppRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = displayLabel,
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.titleSmall.forBilingualText(displayLabel),
                 color = palette.ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis

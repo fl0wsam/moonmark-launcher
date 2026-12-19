@@ -1,0 +1,6 @@
+• Real-time astronomical Moon Phase engine & new LUNAR_PHASE wallpaper + tunable Home wallpaper dim scrim
+• Tap-to-cycle Lunar Dial complications (Weather, Moon Phase, Steps, Agenda, Focus Timer)
+• Spotlight 2.0: offline unit converter, Shamsi <-> Gregorian date converter, and /torch /focus /theme /vault /lock commands
+• Moonmark Keyboard: Android 11+ Inline Autofill/OTP chips, paged Emoji & Recents drawer with hasGlyph() filtering, 5-item in-memory clipboard drawer, 11-key compact Persian row, haptic strength, long-press delay & Shift+Space selection
+• Lazy Settings with sticky quick-jump chips & instant filter, partitioned 3-store DataStore, leaf 1Hz/11Hz flow collection, and Persian cursive joining + RTL support
+• Custom Countdown date picker, inline Daily Step Goal stepper, and 3-second Delete Undo banner

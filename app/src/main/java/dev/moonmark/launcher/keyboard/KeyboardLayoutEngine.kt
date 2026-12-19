@@ -14,12 +14,16 @@ object KeyboardLayoutEngine {
     private val EN_DIGITS = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
     private val FA_DIGITS = listOf("۱", "۲", "۳", "۴", "۵", "۶", "۷", "۸", "۹", "۰")
 
-    fun buildRows(state: KeyboardRuntimeState): List<List<KeySpec>> {
+    fun buildRows(
+        state: KeyboardRuntimeState,
+        glyphSupported: (String) -> Boolean = { true }
+    ): List<List<KeySpec>> {
         return when (state.page) {
             KeyboardPage.NUMERIC -> buildNumericRows(state)
             KeyboardPage.SYMBOLS_1 -> buildSymbols1Rows(state)
             KeyboardPage.SYMBOLS_2 -> buildSymbols2Rows(state)
-            KeyboardPage.PIXEL_SYMBOLS -> buildPixelSymbolsRows(state)
+            KeyboardPage.PIXEL_SYMBOLS -> buildPixelSymbolsRows(state, glyphSupported)
+            KeyboardPage.CLIPBOARD -> buildClipboardRows(state)
             KeyboardPage.ALPHA -> when (state.language) {
                 KeyboardLanguage.EN -> buildEnglishAlphaRows(state)
                 KeyboardLanguage.FA -> buildPersianAlphaRows(state)
@@ -183,8 +187,8 @@ object KeyboardLayoutEngine {
         }
 
         if (!shifted) {
-            // Standard Iranian mobile layout (12 / 11 / 8+mod = all 31 frequent letters + ژ/آ on shift & long-press)
-            rows += listOf(
+            // Standard 12-key or Compact 11-key Iranian mobile layout (moves چ to long-press ج for wider keys)
+            val topRow = mutableListOf(
                 fa("ض", alts = listOf("ً")),
                 fa("ص", alts = listOf("ٌ")),
                 fa("ث", alts = listOf("ٍ")),
@@ -194,10 +198,15 @@ object KeyboardLayoutEngine {
                 fa("ع"),
                 fa("ه", hint = "ۀ", alts = listOf("ۀ", "ة", "هٔ")),
                 fa("خ"),
-                fa("ح"),
-                fa("ج", alts = listOf("چ")),
-                fa("چ")
+                fa("ح")
             )
+            if (state.compactPersianRow) {
+                topRow += fa("ج", hint = "چ", alts = listOf("چ"))
+            } else {
+                topRow += fa("ج", alts = listOf("چ"))
+                topRow += fa("چ")
+            }
+            rows += topRow
 
             rows += listOf(
                 fa("ش"),
@@ -514,24 +523,187 @@ object KeyboardLayoutEngine {
         )
     }
 
-    private fun buildPixelSymbolsRows(state: KeyboardRuntimeState): List<List<KeySpec>> {
+    fun pixelPageCount(
+        category: PixelSymbolCategory,
+        recentEmojis: List<String> = emptyList(),
+        glyphSupported: (String) -> Boolean = { true }
+    ): Int {
+        val items = filteredPixelItemsFor(category, recentEmojis, glyphSupported)
+        val pageSize = if (category == PixelSymbolCategory.KAOMOJI) 12 else 24
+        return ((items.size + pageSize - 1) / pageSize).coerceAtLeast(1)
+    }
+
+    private fun filteredPixelItemsFor(
+        category: PixelSymbolCategory,
+        recentEmojis: List<String>,
+        glyphSupported: (String) -> Boolean
+    ): List<String> {
+        val raw = if (category == PixelSymbolCategory.RECENTS) {
+            (recentEmojis + DEFAULT_RECENTS).distinct().take(24)
+        } else {
+            pixelItemsFor(category)
+        }
+        val filtered = raw.filter { token ->
+            if (category == PixelSymbolCategory.KAOMOJI || token.all { it.code < 128 }) true
+            else glyphSupported(token)
+        }
+        return filtered.ifEmpty { raw.take(12) }
+    }
+
+    private fun buildPixelSymbolsRows(
+        state: KeyboardRuntimeState,
+        glyphSupported: (String) -> Boolean = { true }
+    ): List<List<KeySpec>> {
         val isFa = state.language == KeyboardLanguage.FA
-        val items = pixelItemsFor(state.pixelCategory)
+        val allItems = filteredPixelItemsFor(state.pixelCategory, state.recentEmojis, glyphSupported)
         val perRow = when (state.pixelCategory) {
             PixelSymbolCategory.KAOMOJI -> 4
             else -> 8
         }
-        val rows = items.chunked(perRow).take(3).map { chunk ->
-            chunk.map { token ->
-                KeySpec(
-                    label = token,
-                    output = token,
-                    isEmoji = state.pixelCategory == PixelSymbolCategory.EMOJI
-                )
-            }
-        }.toMutableList()
+        val pageSize = perRow * 3
+        val totalPages = ((allItems.size + pageSize - 1) / pageSize).coerceAtLeast(1)
+        val clampedPage = state.pixelPageIndex.coerceIn(0, totalPages - 1)
+        val pageSlice = allItems.drop(clampedPage * pageSize).take(pageSize)
+        val isEmojiCategory = state.pixelCategory.isEmojiTab || state.pixelCategory == PixelSymbolCategory.RECENTS
 
-        // Bottom control row
+        val rows = mutableListOf<List<KeySpec>>()
+        for (rowIdx in 0 until 3) {
+            val rowItems = pageSlice.drop(rowIdx * perRow).take(perRow)
+            if (rowItems.isNotEmpty()) {
+                val keys = rowItems.map { token ->
+                    KeySpec(
+                        label = token,
+                        output = token,
+                        isEmoji = isEmojiCategory && token.any { it.code > 0x2000 }
+                    )
+                }.toMutableList()
+                while (keys.size < perRow) {
+                    keys += KeySpec(label = "", output = "", action = KeyAction.CHAR, isModifier = true)
+                }
+                rows += keys
+            } else {
+                rows += List(perRow) {
+                    KeySpec(label = "", output = "", action = KeyAction.CHAR, isModifier = true)
+                }
+            }
+        }
+
+        // Bottom control row with paging controls when multiple pages exist
+        val bottomRow = mutableListOf(
+            KeySpec(
+                label = if (isFa) "ابپ" else "ABC",
+                output = "",
+                action = KeyAction.SWITCH_PAGE_ALPHA,
+                weight = 1.45f,
+                isModifier = true,
+                isPersianScript = isFa
+            )
+        )
+        if (totalPages > 1) {
+            bottomRow += KeySpec(
+                label = "◄",
+                output = "",
+                action = KeyAction.PIXEL_PAGE_PREV,
+                weight = 0.9f,
+                isModifier = true
+            )
+            bottomRow += KeySpec(
+                label = "${clampedPage + 1}/$totalPages",
+                output = " ",
+                action = KeyAction.SPACE,
+                weight = 2.1f
+            )
+            bottomRow += KeySpec(
+                label = "►",
+                output = "",
+                action = KeyAction.PIXEL_PAGE_NEXT,
+                weight = 0.9f,
+                isModifier = true
+            )
+        } else {
+            bottomRow += KeySpec(
+                label = if (isFa) "فاصله" else "SPACE",
+                output = " ",
+                action = KeyAction.SPACE,
+                weight = 3.9f,
+                isPersianScript = isFa
+            )
+        }
+        bottomRow += KeySpec(
+            label = "⌫",
+            output = "",
+            action = KeyAction.BACKSPACE,
+            weight = 1.35f,
+            isModifier = true
+        )
+        bottomRow += KeySpec(
+            label = state.enterLabel,
+            output = "\n",
+            action = KeyAction.ENTER,
+            weight = 1.45f,
+            isAccent = true,
+            isPersianScript = KeyboardTextLogic.isPersianOrArabic(state.enterLabel)
+        )
+        rows += bottomRow
+        return rows
+    }
+
+    private fun buildClipboardRows(state: KeyboardRuntimeState): List<List<KeySpec>> {
+        val isFa = state.language == KeyboardLanguage.FA
+        val items = state.clipboardHistory.take(ClipboardHistoryLogic.MAX_ITEMS)
+        val rows = mutableListOf<List<KeySpec>>()
+        if (items.isEmpty()) {
+            rows += listOf(
+                KeySpec(
+                    label = if (isFa) "حافظه کلیپ‌بورد خالی است" else "CLIPBOARD EMPTY // COPY ANY TEXT",
+                    output = "",
+                    action = KeyAction.CHAR,
+                    isModifier = true,
+                    isPersianScript = isFa
+                )
+            )
+            rows += listOf(
+                KeySpec(
+                    label = if (isFa) "کلیپ‌های محرمانه ذخیره نمی‌شوند" else "SENSITIVE & PASSWORD CLIPS ARE NEVER SAVED",
+                    output = "",
+                    action = KeyAction.CHAR,
+                    isModifier = true,
+                    isPersianScript = isFa
+                )
+            )
+            rows += listOf(KeySpec(label = "", output = "", action = KeyAction.CHAR, isModifier = true))
+        } else {
+            val padded = items.take(3)
+            for (i in 0 until 3) {
+                val clip = padded.getOrNull(i)
+                val second = items.getOrNull(i + 3)
+                val rowKeys = mutableListOf<KeySpec>()
+                if (clip != null) {
+                    val preview = ClipboardHistoryLogic.formatPreview(clip, maxChars = if (second != null) 20 else 36)
+                    rowKeys += KeySpec(
+                        label = "${i + 1}. $preview",
+                        output = clip,
+                        action = KeyAction.CHAR,
+                        weight = 1f,
+                        isPersianScript = KeyboardTextLogic.isPersianOrArabic(preview)
+                    )
+                }
+                if (second != null) {
+                    val preview2 = ClipboardHistoryLogic.formatPreview(second, maxChars = 20)
+                    rowKeys += KeySpec(
+                        label = "${i + 4}. $preview2",
+                        output = second,
+                        action = KeyAction.CHAR,
+                        weight = 1f,
+                        isPersianScript = KeyboardTextLogic.isPersianOrArabic(preview2)
+                    )
+                }
+                if (rowKeys.isEmpty()) {
+                    rowKeys += KeySpec(label = "", output = "", action = KeyAction.CHAR, isModifier = true)
+                }
+                rows += rowKeys
+            }
+        }
         rows += listOf(
             KeySpec(
                 label = if (isFa) "ابپ" else "ABC",
@@ -542,24 +714,25 @@ object KeyboardLayoutEngine {
                 isPersianScript = isFa
             ),
             KeySpec(
-                label = if (isFa) "فاصله" else "SPACE",
-                output = " ",
-                action = KeyAction.SPACE,
-                weight = 3.8f,
+                label = if (isFa) "پاک کردن" else "CLEAR ALL",
+                output = "",
+                action = KeyAction.CLEAR_CLIPBOARD_HISTORY,
+                weight = 2.6f,
+                isModifier = true,
                 isPersianScript = isFa
             ),
             KeySpec(
                 label = "⌫",
                 output = "",
                 action = KeyAction.BACKSPACE,
-                weight = 1.45f,
+                weight = 1.4f,
                 isModifier = true
             ),
             KeySpec(
                 label = state.enterLabel,
                 output = "\n",
                 action = KeyAction.ENTER,
-                weight = 1.5f,
+                weight = 1.55f,
                 isAccent = true,
                 isPersianScript = KeyboardTextLogic.isPersianOrArabic(state.enterLabel)
             )
@@ -567,11 +740,21 @@ object KeyboardLayoutEngine {
         return rows
     }
 
+    private val DEFAULT_RECENTS = listOf(
+        "😀", "😂", "❤️", "👍", "🙏", "🔥", "✨", "🌙",
+        "🎉", "💯", "🚀", "⚡", "☕", "💻", "✅", "🇮🇷",
+        "■", "●", "◆", "★", "→", "←", "✓", "//"
+    )
+
     fun pixelItemsFor(category: PixelSymbolCategory): List<String> = when (category) {
+        PixelSymbolCategory.RECENTS -> DEFAULT_RECENTS
         PixelSymbolCategory.GLYPH -> listOf(
             "■", "□", "▪", "▫", "●", "○", "◆", "◇",
             "▲", "▼", "◀", "▶", "★", "☆", "✓", "✕",
-            "░", "▒", "▓", "━", "┃", "⌘", "✦", "//"
+            "░", "▒", "▓", "━", "┃", "⌘", "✦", "//",
+            "┌", "┐", "└", "┘", "├", "┤", "┬", "┴",
+            "┼", "═", "║", "╔", "╗", "╚", "╝", "╬",
+            "◉", "◎", "◈", "◊", "△", "▽", "⊕", "⊗"
         )
         PixelSymbolCategory.ARROW -> listOf(
             "←", "→", "↑", "↓", "↔", "↕", "↖", "↗",
@@ -581,12 +764,41 @@ object KeyboardLayoutEngine {
         PixelSymbolCategory.KAOMOJI -> listOf(
             "(•_•)", "(⌐■_■)", "¯\\_(ツ)_/¯", "^_^",
             ">_<", "o_O", "(╯°□°)╯", "[OK]",
-            "ʕ•ᴥ•ʔ", "<3", "[//]", "(づ｡◕‿◕｡)づ"
+            "ʕ•ᴥ•ʔ", "<3", "[//]", "(づ｡◕‿◕｡)づ",
+            "(¬_¬)", "(T_T)", "(^o^)", "(•̀ᴗ•́)و",
+            "(*_*)", "(>_>)", "(=^･ω･^=)", "＼(^o^)／",
+            "(☞ﾟヮﾟ)☞", "(｡•̀ᴗ-)✧", "(ノಠ益ಠ)ノ", "[MOON]"
         )
-        PixelSymbolCategory.EMOJI -> listOf(
-            "😀", "😂", "🥰", "😎", "🤔", "😭", "🙏", "👍",
-            "🔥", "✨", "❤️", "🎉", "💯", "🚀", "⚡", "☕",
-            "💻", "📱", "🎧", "🌙", "⭐", "✅", "❌", "🇮🇷"
+        PixelSymbolCategory.SMILEYS -> listOf(
+            "😀", "😃", "😄", "😁", "😆", "😅", "😂", "🤣",
+            "😊", "😇", "🙂", "😉", "😌", "😍", "🥰", "😘",
+            "😋", "😛", "😜", "🤪", "😎", "🤓", "🧐", "🥳",
+            "😏", "😒", "😞", "😔", "😟", "😕", "🙁", "😣",
+            "😢", "😭", "😤", "😠", "😡", "🤯", "😳", "🥵",
+            "🥶", "😱", "😨", "🤔", "🤫", "🤭", "😴", "🤮"
+        )
+        PixelSymbolCategory.HANDS -> listOf(
+            "👋", "🤚", "✋", "🖖", "👌", "🤌", "🤏", "✌️",
+            "🤞", "🤟", "🤘", "🤙", "👈", "👉", "👆", "👇",
+            "👍", "👎", "✊", "👊", "👏", "🙌", "🤝", "🙏"
+        )
+        PixelSymbolCategory.HEARTS -> listOf(
+            "❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍",
+            "💔", "❣️", "💕", "💞", "💓", "💗", "💖", "💘",
+            "✨", "🌟", "⭐", "💫", "🔥", "💥", "💯", "🎉"
+        )
+        PixelSymbolCategory.OBJECTS -> listOf(
+            "🌙", "🌑", "🌒", "🌓", "🌔", "🌕", "🌖", "🌗",
+            "🚀", "🛸", "🛰️", "🪐", "🌍", "🌌", "☄️", "⚡",
+            "☕", "🍵", "🍕", "🍔", "🎧", "🎮", "📷", "🎬",
+            "💻", "📱", "⌨️", "🖥️", "🔋", "💡", "🔧", "⚙️",
+            "🔒", "🔑", "📌", "📎", "📝", "📅", "⏰", "🧭",
+            "🏆", "🎯", "🎵", "📚", "💰", "✈️", "✅", "❌"
+        )
+        PixelSymbolCategory.FLAGS -> listOf(
+            "🇮🇷", "🇺🇸", "🇬🇧", "🇨🇦", "🇩🇪", "🇫🇷", "🇮🇹", "🇪🇸",
+            "🇳🇱", "🇸🇪", "🇨🇭", "🇹🇷", "🇦🇪", "🇯🇵", "🇰🇷", "🇨🇳",
+            "🇮🇳", "🇦🇺", "🇧🇷", "🇲🇽", "🇺🇦", "🇵🇱", "🏁", "🏳️"
         )
     }
 }

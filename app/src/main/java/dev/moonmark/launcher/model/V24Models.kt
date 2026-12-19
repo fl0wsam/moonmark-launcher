@@ -32,6 +32,14 @@ enum class LunarDialFaceMode(val displayName: String, val shortCode: String) {
     EMBLEM("MOONMARK EMBLEM", "MRK")
 }
 
+enum class LunarDialComplication(val displayName: String, val shortCode: String) {
+    WEATHER("WEATHER", "WTH"),
+    MOON_PHASE("MOON PHASE", "MOON"),
+    STEPS("DAILY STEPS", "STP"),
+    AGENDA("NEXT EVENT", "CAL"),
+    FOCUS("FOCUS TIMER", "FOC")
+}
+
 enum class BottomDockMode(val displayName: String, val subtitle: String) {
     CLASSIC_BAR("HARDWARE BAR", "Minimal ALL APPS + FIND + CFG dock"),
     QUICK_APPS("4-APP QUICK DOCK", "4 pinned quick-launch apps + compact APPS/FIND")

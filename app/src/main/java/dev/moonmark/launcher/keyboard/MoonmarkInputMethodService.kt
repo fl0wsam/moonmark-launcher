@@ -1,34 +1,51 @@
 package dev.moonmark.launcher.keyboard
 
+import android.annotation.SuppressLint
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.inputmethodservice.InputMethodService
 import android.os.Build
+import android.os.Bundle
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.text.InputType
+import android.util.Size
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsetsController
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InlineSuggestionsRequest
+import android.view.inputmethod.InlineSuggestionsResponse
 import android.view.inputmethod.InputMethodManager
 import android.view.inputmethod.InputMethodSubtype
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.inline.InlinePresentationSpec
+import androidx.annotation.RequiresApi
+import androidx.autofill.inline.UiVersions
+import androidx.autofill.inline.common.TextViewStyle
+import androidx.autofill.inline.common.ViewStyle
+import androidx.autofill.inline.v1.InlineSuggestionUi
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import java.text.BreakIterator
 import dev.moonmark.launcher.MainActivity
 import dev.moonmark.launcher.audio.RetroSoundEngine
 import dev.moonmark.launcher.data.SettingsRepository
 import dev.moonmark.launcher.domain.DeviceProfileLogic
 import dev.moonmark.launcher.domain.FocusScheduleLogic
+import dev.moonmark.launcher.model.KeyboardHapticStrength
 import dev.moonmark.launcher.model.KeyboardLanguage
 import dev.moonmark.launcher.model.LauncherSettings
 import dev.moonmark.launcher.theme.paletteFor
+import java.text.BreakIterator
+import java.time.LocalTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -36,12 +53,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
-import java.time.LocalTime
 
 /**
  * MOONMARK System Keyboard (InputMethodService).
  * Automatically mirrors the active MOONMARK theme, Work/Night scheduled profile,
  * pixel typography, contrast, dot-matrix backdrop, haptics, and retro key SFX across all apps.
+ * Supports Android 11+ Inline Autofill / SMS OTP chips, paged Emoji/Recents drawer,
+ * 5-item in-memory private clipboard drawer, Compact 11-key Persian row, and Shift+Space selection.
  */
 class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
 
@@ -62,6 +80,9 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
     private var settingsJob: Job? = null
     private var latestSettings: LauncherSettings = LauncherSettings()
     private var hasSeededLanguage: Boolean = false
+    private var rootContainer: LinearLayout? = null
+    private var inlineStripScroll: HorizontalScrollView? = null
+    private var inlineChipsRow: LinearLayout? = null
     private var keyboardView: MoonmarkKeyboardView? = null
     private var runtimeState: KeyboardRuntimeState = KeyboardRuntimeState()
     private var currentImeAction: Int = EditorInfo.IME_ACTION_NONE
@@ -70,11 +91,13 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
     private var isInputViewVisible: Boolean = false
     private var manualShiftActive: Boolean = false
     private var cachedClipAvailable: Boolean = false
+    private var clipboardHistory: List<String> = emptyList()
     private var clipboardManager: ClipboardManager? = null
+    private var inlineSuggestionGeneration: Long = 0L
 
     private val clipChangedListener = ClipboardManager.OnPrimaryClipChangedListener {
-        if (isInputViewVisible) {
-            cachedClipAvailable = !readClipboardText().isNullOrBlank()
+        if (isInputViewVisible && !isPasswordEditor) {
+            captureClipboardIntoMemory()
             refreshKeyState()
         }
     }
@@ -84,7 +107,7 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
         clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         runCatching { clipboardManager?.addPrimaryClipChangedListener(clipChangedListener) }
         settingsJob = scope.launch {
-            settingsRepo.settingsFlow.collectLatest { settings ->
+            settingsRepo.imeSettingsFlow.collectLatest { settings ->
                 latestSettings = settings
                 if (!hasSeededLanguage) {
                     hasSeededLanguage = true
@@ -95,6 +118,9 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
                 runtimeState = runtimeState.copy(
                     showNumberRow = settings.keyboardShowNumberRow,
                     persianDigitsEnabled = settings.keyboardPersianDigits,
+                    compactPersianRow = settings.keyboardCompactPersianRow,
+                    recentEmojis = settings.keyboardRecentEmojis,
+                    clipboardHistory = if (isPasswordEditor) emptyList() else clipboardHistory,
                     enterLabel = KeyboardTextLogic.formatEnterLabel(
                         if (currentNoEnterAction) EditorInfo.IME_ACTION_NONE else currentImeAction,
                         runtimeState.language
@@ -106,6 +132,38 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
     }
 
     override fun onCreateInputView(): View {
+        val dp = resources.displayMetrics.density.coerceAtLeast(1f)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val chipsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            val padH = (8f * dp).toInt()
+            val padV = (4f * dp).toInt()
+            setPadding(padH, padV, padH, padV)
+        }
+        val stripScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                (44f * dp).toInt()
+            )
+            addView(
+                chipsRow,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+
         val view = MoonmarkKeyboardView(this, this)
         ViewCompat.setOnApplyWindowInsetsListener(view) { v, insets ->
             val navBottom = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
@@ -116,14 +174,28 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
             insets
         }
         view.setBottomSystemInset(computeSafeBottomInsetPx(0))
+
+        container.addView(stripScroll)
+        container.addView(
+            view,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        rootContainer = container
+        inlineStripScroll = stripScroll
+        inlineChipsRow = chipsRow
         keyboardView = view
         refreshKeyboardAppearance()
-        return view
+        return container
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         isInputViewVisible = true
+        clearInlineSuggestions()
         if (!hasSeededLanguage) {
             syncLanguageFromSubtype(
                 runCatching {
@@ -133,9 +205,116 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
             )
         }
         configureForEditor(info)
-        cachedClipAvailable = !readClipboardText().isNullOrBlank()
+        if (!isPasswordEditor) {
+            captureClipboardIntoMemory()
+        } else {
+            cachedClipAvailable = false
+            runtimeState = runtimeState.copy(clipboardHistory = emptyList())
+        }
         keyboardView?.let { ViewCompat.requestApplyInsets(it) }
         refreshKeyboardAppearance()
+    }
+
+    @SuppressLint("RestrictedApi")
+    @RequiresApi(Build.VERSION_CODES.R)
+    override fun onCreateInlineSuggestionsRequest(uiExtras: Bundle): InlineSuggestionsRequest? {
+        return runCatching {
+            val dp = resources.displayMetrics.density.coerceAtLeast(1f)
+            val now = LocalTime.now()
+            val policy = FocusScheduleLogic.resolveEffectivePolicy(
+                settings = latestSettings,
+                minuteOfDay = now.hour * 60 + now.minute,
+                isSystemDarkMode = DeviceProfileLogic.isSystemDarkMode(applicationContext)
+            )
+            val palette = paletteFor(policy.effectiveThemeId, latestSettings.displayContrast)
+
+            val chipHeightPx = (34f * dp).toInt()
+            val minWidthPx = (72f * dp).toInt()
+            val maxWidthPx = (240f * dp).toInt()
+
+            val stylesBuilder = UiVersions.newStylesBuilder()
+            val style = InlineSuggestionUi.newStyleBuilder()
+                .setChipStyle(
+                    ViewStyle.Builder()
+                        .setBackgroundColor(palette.surfaceElevated.toArgb())
+                        .setPadding((10f * dp).toInt(), (4f * dp).toInt(), (10f * dp).toInt(), (4f * dp).toInt())
+                        .build()
+                )
+                .setTitleStyle(
+                    TextViewStyle.Builder()
+                        .setTextColor(palette.ink.toArgb())
+                        .setTextSize(12.5f)
+                        .build()
+                )
+                .setSubtitleStyle(
+                    TextViewStyle.Builder()
+                        .setTextColor(palette.inkMuted.toArgb())
+                        .setTextSize(11f)
+                        .build()
+                )
+                .build()
+            stylesBuilder.addStyle(style)
+            val stylesBundle = stylesBuilder.build()
+
+            val spec = InlinePresentationSpec.Builder(
+                Size(minWidthPx, chipHeightPx),
+                Size(maxWidthPx, chipHeightPx)
+            )
+                .setStyle(stylesBundle)
+                .build()
+
+            InlineSuggestionsRequest.Builder(listOf(spec))
+                .setMaxSuggestionCount(InlineSuggestionsRequest.SUGGESTION_COUNT_UNLIMITED)
+                .build()
+        }.getOrNull()
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    override fun onInlineSuggestionsResponse(response: InlineSuggestionsResponse): Boolean {
+        val suggestions = response.inlineSuggestions
+        val chipsRow = inlineChipsRow ?: return false
+        val strip = inlineStripScroll ?: return false
+        val dp = resources.displayMetrics.density.coerceAtLeast(1f)
+        val gen = ++inlineSuggestionGeneration
+
+        chipsRow.removeAllViews()
+        if (suggestions.isEmpty() || !isInputViewVisible) {
+            strip.visibility = View.GONE
+            return true
+        }
+
+        val chipHeight = (36f * dp).toInt()
+        val gapPx = (6f * dp).toInt()
+        strip.visibility = View.VISIBLE
+
+        suggestions.take(6).forEach { suggestion ->
+            runCatching {
+                suggestion.inflate(
+                    this,
+                    Size(ViewGroup.LayoutParams.WRAP_CONTENT, chipHeight),
+                    mainExecutor
+                ) { inflatedView ->
+                    if (inflatedView == null || gen != inlineSuggestionGeneration || !isInputViewVisible) {
+                        return@inflate
+                    }
+                    val lp = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        chipHeight
+                    ).apply {
+                        marginEnd = gapPx
+                    }
+                    chipsRow.addView(inflatedView, lp)
+                    strip.visibility = View.VISIBLE
+                }
+            }
+        }
+        return true
+    }
+
+    private fun clearInlineSuggestions() {
+        inlineSuggestionGeneration++
+        inlineChipsRow?.removeAllViews()
+        inlineStripScroll?.visibility = View.GONE
     }
 
     override fun onCurrentInputMethodSubtypeChanged(newSubtype: InputMethodSubtype?) {
@@ -171,12 +350,6 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
         return super.onKeyDown(keyCode, event)
     }
 
-    /**
-     * On Android 15/16 edge-to-edge IME windows (targetSdk >= 35), navigationBars().bottom
-     * reports the gesture pill (~24dp) while InputMethodService's own dismiss/globe affordance
-     * bar (v + 🌐) occupies ~48dp at the bottom. Guaranteeing a 48dp floor whenever edge-to-edge
-     * or a bottom inset is active prevents system icons from overlapping the bottom key row.
-     */
     private fun computeSafeBottomInsetPx(reportedInsetPx: Int): Int {
         val dp = resources.displayMetrics.density.coerceAtLeast(1f)
         val systemNavBarHeight = runCatching {
@@ -194,6 +367,7 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
     override fun onFinishInputView(finishingInput: Boolean) {
         isInputViewVisible = false
         manualShiftActive = false
+        clearInlineSuggestions()
         keyboardView?.clearActiveGestures()
         super.onFinishInputView(finishingInput)
     }
@@ -221,10 +395,15 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
 
     override fun onDestroy() {
         isInputViewVisible = false
+        clearInlineSuggestions()
+        clipboardHistory = emptyList()
         runCatching { clipboardManager?.removePrimaryClipChangedListener(clipChangedListener) }
         settingsJob?.cancel()
         scope.cancel()
         soundEngine.release()
+        rootContainer = null
+        inlineStripScroll = null
+        inlineChipsRow = null
         keyboardView = null
         super.onDestroy()
     }
@@ -263,6 +442,9 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
             page = targetPage,
             showNumberRow = latestSettings.keyboardShowNumberRow,
             persianDigitsEnabled = latestSettings.keyboardPersianDigits,
+            compactPersianRow = latestSettings.keyboardCompactPersianRow,
+            recentEmojis = latestSettings.keyboardRecentEmojis,
+            clipboardHistory = if (isPasswordEditor) emptyList() else clipboardHistory,
             forceAsciiNumeric = forceAsciiNumeric,
             enterLabel = KeyboardTextLogic.formatEnterLabel(
                 if (currentNoEnterAction) EditorInfo.IME_ACTION_NONE else currentImeAction,
@@ -310,13 +492,16 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
             dotDensity = latestSettings.dotGridDensity,
             heightPreset = latestSettings.keyboardHeightPreset,
             showDotBackdrop = latestSettings.keyboardShowDotBackdrop,
-            liteMode = latestSettings.litePerformanceMode
+            liteMode = latestSettings.litePerformanceMode,
+            longPressDelayMs = latestSettings.keyboardLongPressDelayMs
         )
 
+        val palette = paletteFor(visual.themeId, visual.contrast)
+        rootContainer?.setBackgroundColor(palette.background.toArgb())
+        inlineStripScroll?.setBackgroundColor(palette.surface.toArgb())
         keyboardView?.applyConfig(visual, runtimeState, cachedClipAvailable)
 
         // Blend system navigation bar seamlessly with MOONMARK theme
-        val palette = paletteFor(visual.themeId, visual.contrast)
         window?.window?.let { win ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 win.isNavigationBarContrastEnforced = false
@@ -348,14 +533,30 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
         if (latestSettings.keyboardSoundEnabled) {
             soundEngine.playKeyClick(true)
         }
-        if (latestSettings.keyboardHapticsEnabled) {
-            performKeyHaptic(strong = isAction)
+        val effectiveStrength = resolveHapticStrength()
+        if (effectiveStrength != KeyboardHapticStrength.OFF) {
+            performKeyHaptic(strong = isAction, strength = effectiveStrength)
         }
     }
 
+    private fun resolveHapticStrength(): KeyboardHapticStrength {
+        if (!latestSettings.keyboardHapticsEnabled) return KeyboardHapticStrength.OFF
+        return latestSettings.keyboardHapticStrength
+    }
+
     override fun onCharacterCommitted(text: String) {
+        if (text.isEmpty()) return
         val ic = currentInputConnection ?: return
         ic.commitText(text, 1)
+
+        if (runtimeState.page == KeyboardPage.PIXEL_SYMBOLS) {
+            scope.launch { settingsRepo.recordRecentEmoji(text) }
+        } else if (runtimeState.page == KeyboardPage.CLIPBOARD) {
+            runtimeState = runtimeState.copy(page = KeyboardPage.ALPHA)
+            refreshKeyState()
+            return
+        }
+
         val nextShift = KeyboardTextLogic.shiftAfterCharacterCommitted(runtimeState.shiftState)
         if (nextShift != runtimeState.shiftState) {
             manualShiftActive = false
@@ -464,7 +665,49 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
                 } else {
                     KeyboardPage.PIXEL_SYMBOLS
                 }
-                runtimeState = runtimeState.copy(page = nextPage)
+                runtimeState = runtimeState.copy(page = nextPage, pixelPageIndex = 0)
+                refreshKeyState()
+            }
+
+            KeyAction.PIXEL_PAGE_PREV -> {
+                val total = KeyboardLayoutEngine.pixelPageCount(
+                    runtimeState.pixelCategory,
+                    runtimeState.recentEmojis
+                )
+                val next = (runtimeState.pixelPageIndex - 1 + total) % total
+                runtimeState = runtimeState.copy(pixelPageIndex = next)
+                refreshKeyState()
+            }
+
+            KeyAction.PIXEL_PAGE_NEXT -> {
+                val total = KeyboardLayoutEngine.pixelPageCount(
+                    runtimeState.pixelCategory,
+                    runtimeState.recentEmojis
+                )
+                val next = (runtimeState.pixelPageIndex + 1) % total
+                runtimeState = runtimeState.copy(pixelPageIndex = next)
+                refreshKeyState()
+            }
+
+            KeyAction.TOGGLE_CLIPBOARD_PANEL -> {
+                if (isPasswordEditor) return
+                captureClipboardIntoMemory()
+                val nextPage = if (runtimeState.page == KeyboardPage.CLIPBOARD) {
+                    KeyboardPage.ALPHA
+                } else {
+                    KeyboardPage.CLIPBOARD
+                }
+                runtimeState = runtimeState.copy(
+                    page = nextPage,
+                    clipboardHistory = clipboardHistory
+                )
+                refreshKeyState()
+            }
+
+            KeyAction.CLEAR_CLIPBOARD_HISTORY -> {
+                clipboardHistory = emptyList()
+                cachedClipAvailable = false
+                runtimeState = runtimeState.copy(clipboardHistory = emptyList())
                 refreshKeyState()
             }
 
@@ -477,7 +720,7 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
             KeyAction.CURSOR_RIGHT -> onCursorMove(1)
 
             KeyAction.PASTE_CLIPBOARD -> {
-                val text = readClipboardText()
+                val text = readClipboardText() ?: clipboardHistory.firstOrNull()
                 if (!text.isNullOrEmpty() && ic != null) {
                     ic.commitText(text, 1)
                 }
@@ -505,7 +748,6 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
         if (!selected.isNullOrEmpty()) {
             ic.commitText("", 1)
         } else {
-            // Read enough trailing UTF-16 code units to handle variation selectors, flags & long ZWJ emoji sequences
             val rawBefore = ic.getTextBeforeCursor(32, 0)?.toString().orEmpty()
             val before = if (rawBefore.isNotEmpty() && Character.isLowSurrogate(rawBefore[0])) {
                 rawBefore.substring(1)
@@ -552,14 +794,31 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
         repeat(steps) {
             sendDownUpKeyEvents(keyCode)
         }
-        if (latestSettings.keyboardHapticsEnabled) {
-            performKeyHaptic(strong = false)
+        val strength = resolveHapticStrength()
+        if (strength != KeyboardHapticStrength.OFF) {
+            performKeyHaptic(strong = false, strength = strength)
+        }
+    }
+
+    override fun onCursorSelectMove(delta: Int) {
+        if (delta == 0) return
+        val ic = currentInputConnection ?: return
+        val keyCode = if (delta < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
+        val steps = kotlin.math.abs(delta).coerceAtMost(8)
+        val now = SystemClock.uptimeMillis()
+        repeat(steps) {
+            ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, KeyEvent.META_SHIFT_ON))
+            ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0, KeyEvent.META_SHIFT_ON))
+        }
+        val strength = resolveHapticStrength()
+        if (strength != KeyboardHapticStrength.OFF) {
+            performKeyHaptic(strong = false, strength = strength)
         }
     }
 
     override fun onSelectPixelCategory(category: PixelSymbolCategory) {
-        if (runtimeState.pixelCategory != category) {
-            runtimeState = runtimeState.copy(pixelCategory = category)
+        if (runtimeState.pixelCategory != category || runtimeState.pixelPageIndex != 0) {
+            runtimeState = runtimeState.copy(pixelCategory = category, pixelPageIndex = 0)
             refreshKeyState()
         }
     }
@@ -574,6 +833,19 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
                 imm?.showInputMethodPicker()
             }
         }
+    }
+
+    private fun captureClipboardIntoMemory() {
+        val text = readClipboardText()
+        if (!text.isNullOrBlank()) {
+            clipboardHistory = ClipboardHistoryLogic.record(clipboardHistory, text)
+            cachedClipAvailable = true
+        } else {
+            cachedClipAvailable = clipboardHistory.isNotEmpty()
+        }
+        runtimeState = runtimeState.copy(
+            clipboardHistory = if (isPasswordEditor) emptyList() else clipboardHistory
+        )
     }
 
     private fun readClipboardText(): String? {
@@ -591,21 +863,31 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
             }
             val clip = cm.primaryClip ?: return null
             if (clip.itemCount <= 0) return null
-            clip.getItemAt(0).coerceToText(applicationContext)?.toString()?.take(2000)
+            clip.getItemAt(0).coerceToText(applicationContext)?.toString()?.take(ClipboardHistoryLogic.MAX_ENTRY_CHARS)
         }.getOrNull()
     }
 
-    private fun performKeyHaptic(strong: Boolean) {
+    private fun performKeyHaptic(strong: Boolean, strength: KeyboardHapticStrength) {
+        if (strength == KeyboardHapticStrength.OFF) return
         runCatching {
             val vibrator = cachedVibrator ?: return
             if (!vibrator.hasVibrator()) return
-            val effect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                VibrationEffect.createPredefined(
-                    if (strong) VibrationEffect.EFFECT_CLICK else VibrationEffect.EFFECT_TICK
-                )
-            } else {
-                val durationMs = if (strong) 15L else 8L
-                VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE)
+            val effect = when {
+                strength == KeyboardHapticStrength.TICK && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
+                    VibrationEffect.createPredefined(
+                        if (strong) VibrationEffect.EFFECT_CLICK else VibrationEffect.EFFECT_TICK
+                    )
+                }
+                strength == KeyboardHapticStrength.CLICK && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
+                    VibrationEffect.createPredefined(
+                        if (strong) VibrationEffect.EFFECT_HEAVY_CLICK else VibrationEffect.EFFECT_CLICK
+                    )
+                }
+                else -> {
+                    val dur = if (strong) (strength.durationMs + 6L) else strength.durationMs.coerceAtLeast(6L)
+                    val amp = if (strong) (strength.amplitude + 35).coerceAtMost(255) else strength.amplitude.coerceIn(1, 255)
+                    VibrationEffect.createOneShot(dur, amp)
+                }
             }
             vibrator.vibrate(effect)
         }

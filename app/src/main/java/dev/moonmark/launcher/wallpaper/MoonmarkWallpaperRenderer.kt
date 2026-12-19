@@ -6,6 +6,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import dev.moonmark.launcher.domain.MoonPhaseLogic
 import dev.moonmark.launcher.model.DisplayContrastPreset
 import dev.moonmark.launcher.model.DotGridDensity
 import dev.moonmark.launcher.model.WallpaperStyle
@@ -106,6 +107,7 @@ class MoonmarkWallpaperRenderer {
             WallpaperStyle.MATRIX_RAIN -> drawMatrixRainStyle(canvas, w, h, dp, palette, config, timeSec, parallaxPx, typeface)
             WallpaperStyle.TERMINAL_GRID -> drawTerminalGridStyle(canvas, w, h, dp, palette, config, timeSec, parallaxPx, typeface)
             WallpaperStyle.LUNAR_ORBIT -> drawLunarOrbitStyle(canvas, w, h, dp, palette, config, timeSec, parallaxPx, typeface, allowFrameMarks)
+            WallpaperStyle.LUNAR_PHASE -> drawLunarPhaseStyle(canvas, w, h, dp, palette, config, timeSec, parallaxPx, typeface, allowFrameMarks)
         }
 
         // 3. Interactive touch ripples (quantized dot rings in theme accent)
@@ -692,11 +694,165 @@ class MoonmarkWallpaperRenderer {
                 )
             }
             if (allowFrameMarks && (h / dp) >= 320f) {
+                val moon = MoonPhaseLogic.compute()
                 textPaint.typeface = typeface
                 textPaint.textAlign = Paint.Align.CENTER
                 textPaint.textSize = 9f * dp
-                textPaint.color = withAlpha(mutedArgb, 0.75f)
-                canvas.drawText("MOONMARK // LUNAR ORBITAL", cx, stripeY + 15f * dp, textPaint)
+                textPaint.color = withAlpha(mutedArgb, 0.78f)
+                canvas.drawText("MOONMARK // ${moon.shortCode} ${moon.illuminationPercent}%", cx, stripeY + 15f * dp, textPaint)
+            }
+        }
+    }
+
+    /**
+     * Live Astronomical Moon Phase wallpaper:
+     * OLED / paper-grade dot-matrix lunar disc lit accurately by the current synodic cycle,
+     * framed by orbital reticles, Bayer terminator shading, and crisp live telemetry.
+     */
+    private fun drawLunarPhaseStyle(
+        canvas: Canvas,
+        w: Float,
+        h: Float,
+        dp: Float,
+        palette: LauncherPalette,
+        config: WallpaperRenderConfig,
+        timeSec: Float,
+        parallaxPx: Float,
+        typeface: Typeface,
+        allowFrameMarks: Boolean
+    ) {
+        val moon = MoonPhaseLogic.compute()
+        val inkArgb = palette.ink.toArgb()
+        val mutedArgb = palette.inkMuted.toArgb()
+        val borderArgb = palette.borderStrong.toArgb()
+        val accentArgb = palette.accent.toArgb()
+        val blueArgb = palette.telemetryBlueText.toArgb()
+        val goldArgb = palette.telemetryGoldText.toArgb()
+
+        // 1. Subtle deep-space star/dot field
+        drawBaseDotField(canvas, w, h, dp, palette, config.dotDensity, config.liteMode, alphaMul = 0.42f)
+
+        val minDim = min(w, h)
+        val cx = w * 0.5f + parallaxPx * 0.45f
+        val cy = h * 0.46f
+        val moonR = minDim * 0.30f
+
+        // 2. Concentric orbital coordinate rings & azimuth ticks
+        strokePaint.strokeWidth = 1.0f * dp
+        strokePaint.color = withAlpha(borderArgb, 0.45f)
+        canvas.drawCircle(cx, cy, moonR * 1.18f, strokePaint)
+        strokePaint.color = withAlpha(borderArgb, 0.28f)
+        canvas.drawCircle(cx, cy, moonR * 1.38f, strokePaint)
+
+        val tickOuter = moonR * 1.24f
+        val tickInner = moonR * 1.18f
+        for (i in 0 until 24) {
+            val angle = (i / 24.0) * (2.0 * PI)
+            val major = i % 6 == 0
+            strokePaint.color = withAlpha(if (major) inkArgb else borderArgb, if (major) 0.55f else 0.35f)
+            strokePaint.strokeWidth = (if (major) 1.5f else 0.9f) * dp
+            val rIn = if (major) moonR * 1.14f else tickInner
+            val rOut = if (major) moonR * 1.28f else tickOuter
+            canvas.drawLine(
+                cx + cos(angle).toFloat() * rIn,
+                cy + sin(angle).toFloat() * rIn,
+                cx + cos(angle).toFloat() * rOut,
+                cy + sin(angle).toFloat() * rOut,
+                strokePaint
+            )
+        }
+
+        // Orbiting lunar telemetry satellite bead along outer ring
+        val satAngle = (moon.cycleFraction * 2f * PI.toFloat()) - (PI.toFloat() * 0.5f) + timeSec * 0.04f
+        val satX = cx + cos(satAngle) * (moonR * 1.38f)
+        val satY = cy + sin(satAngle) * (moonR * 1.38f)
+        fillPaint.color = withAlpha(accentArgb, 0.92f)
+        drawDot(canvas, satX, satY, 3.2f * dp, palette.isRetroSquare)
+
+        // 3. Precision dot-matrix lunar disc with live astronomical terminator + subtle mare shading
+        val gridSpacing = ((if (config.liteMode) 8.5f else 6.2f) * dp).coerceIn(5f, moonR / 8f)
+        val baseDotR = (gridSpacing * 0.34f).coerceAtLeast(1.1f * dp)
+        val steps = (moonR / gridSpacing).toInt() + 1
+
+        for (gy in -steps..steps) {
+            val py = cy + gy * gridSpacing
+            val ny = (py - cy) / moonR
+            if (abs(ny) > 1.0f) continue
+            for (gx in -steps..steps) {
+                val px = cx + gx * gridSpacing
+                val nx = (px - cx) / moonR
+                val r2 = nx * nx + ny * ny
+                if (r2 > 1.0f) continue
+
+                val lit = MoonPhaseLogic.isLitAtNormalized(nx, ny, moon.cycleFraction)
+                val brightness = MoonPhaseLogic.surfaceBrightnessAtNormalized(nx, ny, moon.cycleFraction)
+
+                // Subtle procedural lunar maria texture (deterministic, zero allocs)
+                val mariaWave = 0.5f + 0.5f * (
+                    sin(nx * 4.3f + 0.8f) * cos(ny * 3.7f - 0.5f) +
+                        0.4f * sin((nx + ny) * 7.1f)
+                    ).toFloat()
+                val mariaShade = 0.72f + 0.28f * mariaWave.coerceIn(0f, 1f)
+
+                if (lit) {
+                    val alpha = (0.34f + 0.64f * brightness * mariaShade).coerceIn(0.28f, 0.96f)
+                    val radius = baseDotR * (0.68f + 0.42f * brightness)
+                    fillPaint.color = withAlpha(inkArgb, alpha)
+                    drawDot(canvas, px, py, radius, palette.isRetroSquare)
+                } else {
+                    // Faint earthshine dots on the night hemisphere so the spherical silhouette stays readable
+                    val limbBoost = if (r2 > 0.84f) 0.22f else 0.11f
+                    fillPaint.color = withAlpha(mutedArgb, limbBoost)
+                    drawDot(canvas, px, py, baseDotR * 0.46f, palette.isRetroSquare)
+                }
+            }
+        }
+
+        // Crisp subtle lunar limb ring
+        strokePaint.strokeWidth = 1.1f * dp
+        strokePaint.color = withAlpha(inkArgb, 0.38f)
+        canvas.drawCircle(cx, cy, moonR + 2f * dp, strokePaint)
+
+        // 4. Orbital telemetry stripe + astronomical readout below disc
+        val stripeW = minDim * 0.36f
+        val stripeY = cy + moonR * 1.46f
+        val bottomClearance = if (allowFrameMarks) 92f * dp else 54f * dp
+        if (stripeY < h - bottomClearance) {
+            val bandW = stripeW / 4f
+            val stripeLeft = cx - stripeW * 0.5f
+            val stripeH = 3.0f * dp
+            OrbitalStripeColors.Stripe.forEachIndexed { idx, bandColor ->
+                fillPaint.color = bandColor.toArgb()
+                canvas.drawRect(
+                    stripeLeft + idx * bandW,
+                    stripeY,
+                    stripeLeft + (idx + 1) * bandW - 2f * dp,
+                    stripeY + stripeH,
+                    fillPaint
+                )
+            }
+
+            if ((h / dp) >= 260f) {
+                textPaint.typeface = typeface
+                textPaint.textAlign = Paint.Align.CENTER
+                textPaint.textSize = (10.5f * dp).coerceIn(10f, 18f * dp)
+                textPaint.color = withAlpha(inkArgb, 0.88f)
+                canvas.drawText(
+                    "${moon.phaseName} // ${moon.illuminationPercent}%",
+                    cx,
+                    stripeY + 18f * dp,
+                    textPaint
+                )
+
+                val ageText = String.format(
+                    java.util.Locale.US,
+                    "AGE %.1fD  //  FULL IN %.1fD",
+                    moon.ageDays,
+                    moon.daysToFull
+                )
+                textPaint.textSize = (8.8f * dp).coerceIn(8.5f, 14f * dp)
+                textPaint.color = withAlpha(if (moon.isWaxing) blueArgb else goldArgb, 0.85f)
+                canvas.drawText(ageText, cx, stripeY + 32f * dp, textPaint)
             }
         }
     }

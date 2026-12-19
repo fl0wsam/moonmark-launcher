@@ -10,7 +10,8 @@ enum class WallpaperStyle(
     PIXEL_HORIZON("PIXEL HORIZON", "HRZ", "1-bit Bayer dither sky & retro pixel horizon"),
     MATRIX_RAIN("MATRIX RAIN", "MTX", "Monospace falling glyph stream & faint grid"),
     TERMINAL_GRID("TERMINAL GRID", "TRM", "Drafting grid, subtle scanlines & oscilloscope"),
-    LUNAR_ORBIT("LUNAR ORBIT", "ORB", "Deep-space orbital chart & parallax stars")
+    LUNAR_ORBIT("LUNAR ORBIT", "ORB", "Deep-space orbital chart & parallax stars"),
+    LUNAR_PHASE("LUNAR PHASE", "MOON", "Live astronomical dot-matrix moon phase & telemetry")
 }
 
 enum class HomeBackdropMode(
@@ -45,4 +46,16 @@ enum class KeyboardHeightPreset(
     COMPACT("COMPACT", 40f),
     STANDARD("STD", 45f),
     TALL("TALL", 51f)
+}
+
+enum class KeyboardHapticStrength(
+    val displayName: String,
+    val shortCode: String,
+    val amplitude: Int,
+    val durationMs: Long
+) {
+    OFF("OFF", "OFF", 0, 0L),
+    TICK("LIGHT TICK", "TICK", 45, 7L),
+    CLICK("CRISP CLICK", "CLK", 95, 12L),
+    STRONG("STRONG", "MAX", 180, 18L)
 }

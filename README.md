@@ -1,4 +1,4 @@
-# Moonmark Launcher (`v1.1.0`)
+# Moonmark Launcher (`v1.2.0`)
 
 A minimalist, retro-futuristic **Android Home Launcher**, **Procedural Live + Static Wallpaper Engine**, and **Bilingual System Keyboard (EN / فارسی)** built with **Kotlin + Jetpack Compose** — engineered to stay ultra-lightweight (`~1.8 MB` R8 release APK) across both flagship phones and low-RAM **8-inch tablets (Android 8.0 / 8.1+)**.
 
@@ -30,7 +30,7 @@ A minimalist, retro-futuristic **Android Home Launcher**, **Procedural Live + St
 
 ### Visual Engine, Themes & Lunar Dial
 - **8 Signature Themes:** `Obsidian Dot`, `Chalk Dot`, `LCD '94`, `Amber CRT`, `Paper E-Ink`, `Terminal`, `Lunar Dark`, and `Lunar Chalk` — with tunable **Display Contrast** (`SOFT`, `STD`, `CRISP+`), procedural **Dot Density** (`SPARSE`, `NORMAL`, `DENSE`), and automatic **Android Dark / Light Mode Sync**.
-- **Interactive Lunar Watch Instrument:** Circular aerospace-style watch HUD on Home with **3 tap-to-cycle faces** (`DIAL` analog hands + dual curved `PWR` & `STEP/DAY` telemetry arcs, `ORB` planetary orbital scanner, and `MRK` emblem), `LOCAL + UT` flight readouts, and 1-tap switching to classic Digital Matrix Clock.
+- **Interactive Lunar Watch Instrument:** Circular aerospace-style watch HUD on Home with **3 tap-to-cycle faces** (`DIAL` analog hands + dual curved `PWR` & `STEP/DAY` telemetry arcs, `ORB` planetary orbital scanner, and `MRK` emblem), **tap-to-cycle right complication** (`WEATHER`, live dot-matrix `MOON PHASE`, `STEPS`, `AGENDA`, `FOCUS`), `LOCAL + UT` flight readouts, and 1-tap switching to classic Digital Matrix Clock.
 - **4 Bundled SIL OFL Pixel Fonts:** `Doto`, `Departure Mono`, `Silkscreen`, and `VT323` with independent Display & UI font pickers.
 - **Advanced Icon Engine:**
   - Native **Android 13+ Monochrome Adaptive Icons** (`AdaptiveIconDrawable.monochrome`)
@@ -41,19 +41,20 @@ A minimalist, retro-futuristic **Android Home Launcher**, **Procedural Live + St
 - **Tactile Hardware Audio & Haptics:** Low-latency synthesized key click, confirm chime, and error beep via lazy `SoundPool`.
 
 ### Moonmark Wallpaper Studio (Live + Static)
-- **6 Theme-Synced Procedural Styles:** `DOT MATRIX`, `GLYPH RINGS`, `PIXEL HORIZON` (1-bit Bayer dither + perspective grid), `MATRIX RAIN`, `TERMINAL GRID` (CRT scanlines + live oscilloscope), and `LUNAR ORBIT` (parallax stars + orbital chart).
+- **7 Theme-Synced Procedural Styles:** `DOT MATRIX`, `GLYPH RINGS`, `PIXEL HORIZON` (1-bit Bayer dither + perspective grid), `MATRIX RAIN`, `TERMINAL GRID` (CRT scanlines + live oscilloscope), `LUNAR ORBIT` (parallax stars + orbital chart), and **`LUNAR PHASE`** (live offline astronomical dot-matrix moon phase & terminator telemetry).
 - **Interactive Live Wallpaper (`WallpaperService`):** Touch ripples, gentle horizontal parallax, zero CPU when hidden, and battery-smart frame pacing in Lite Mode.
 - **Zero-Battery Static Export (`WallpaperManager`):** Exact-resolution bitmap generator for `LOCK`, `HOME`, or `BOTH` screens with optional auto-sync on theme change.
-- **Home Launcher Backdrop Modes:** Choose `CLASSIC DOTS`, `WALLPAPER STYLE` (in-app procedural backdrop), or transparent `LIVE WALLPAPER`.
+- **Home Launcher Backdrop Modes:** Choose `CLASSIC DOTS`, `WALLPAPER STYLE` (in-app procedural backdrop), or transparent `LIVE WALLPAPER` — with tunable **`0%–60%` Home Wallpaper Dim Scrim**.
 
 ### Moonmark Bilingual System Keyboard (`InputMethodService`)
-- **Automatic System-Wide Theme & Font Sync:** Hardware-accelerated Canvas keyboard that mirrors your active Moonmark theme, pixel font, orbital flight-deck stripe, dot-matrix backdrop, haptics, and retro key SFX across every app.
-- **English (QWERTY) + Iranian Standard Persian (فارسی):** All 32 Persian letters, dedicated 1-tap **ZWNJ (`نیم‌فاصله`)**, `آ`/`ژ`/harakat shifted & long-press layers, slim persistent number row (`1–0` / `۱–۰`), symbols (`?123` / `=\<`), automatic numeric pad, and a monochrome **Pixel Glyph / Arrow / Kaomoji / Emoji** drawer.
-- **Pro Typing Gestures & Ergonomics:** Spacebar horizontal drag cursor trackpad, swipe-left on Backspace to delete whole word (EN + FA with ZWNJ), long-press alternate popups, clipboard quick-paste strip, Android 15/16 edge-to-edge safe bottom clearance, and centered `740dp` tablet ergonomics.
+- **Automatic System-Wide Theme & Font Sync:** Hardware-accelerated Canvas keyboard that mirrors your active Moonmark theme, pixel font, orbital flight-deck stripe, dot-matrix backdrop, customizable haptic strength (`OFF / TICK / CLICK / STRONG`), long-press delay (`250 / 360 / 500 ms`), and retro key SFX across every app.
+- **Daily-Driver Autofill, Emoji & Private Clipboard:** Android 11+ **Inline Autofill & SMS OTP chips**, paged categorized **Emoji / Pixel / Kaomoji drawer** with persistent **Recents** & `Paint.hasGlyph()` tofu filtering, and a **5-item in-memory private Clipboard drawer** (never written to disk, strictly skipping sensitive & password fields).
+- **English (QWERTY) + Iranian Standard Persian (فارسی):** Standard 12-key or **Compact 11-key Persian row**, dedicated 1-tap **ZWNJ (`نیم‌فاصله`)**, `آ`/`ژ`/harakat shifted & long-press layers, slim persistent number row (`1–0` / `۱–۰`), symbols (`?123` / `=\<`), and automatic numeric pad.
+- **Pro Typing Gestures & Ergonomics:** Spacebar horizontal drag cursor trackpad, **Shift + Space drag text selection**, swipe-left on Backspace to delete whole word (EN + FA with ZWNJ), long-press alternate popups, Android 15/16 edge-to-edge safe bottom clearance, and centered `740dp` tablet ergonomics.
 
 ### Pro Android Launcher Capabilities
 - **Android App Shortcuts & Pinned Shortcuts (`LauncherApps`):** Long-press any app to launch its dynamic/manifest shortcuts; pin web shortcuts and chats straight to Home via `ACTION_CONFIRM_PIN_SHORTCUT`.
-- **Universal Spotlight Search:** Instant math calculator (`450 * 1.15`, `15% of 800`, Persian digits), fuzzy & acronym matching (`whtsp`, `gs`), accidental Persian-layout typo rescue (`لخخلث` → `Google`), optional Contacts (`CALL`/`SMS`), `RECENT` apps strip, `[NEW]` install tags, auto-categories (`ALL / REC / NEW / WRK / SOC / MED / TLS / PRD / GAM`), and 1-tap `WEB / MAPS / PLAY` fallbacks.
+- **Universal Spotlight 2.0 Search:** Instant math calculator (`450 * 1.15`, `15% of 800`, Persian digits), **offline unit converter** (`100 km to mi`, `72 f to c`, `2.5 gb to mb`), **bidirectional Shamsi ↔ Gregorian date converter** (`1405/01/01`, `2026-12-19`), **Raycast-style slash commands** (`/torch`, `/lock`, `/focus 25`, `/theme lunar`, `/vault`, `/mute`, `/dial`), fuzzy & acronym matching, accidental Persian-layout typo rescue (`لخخلث` → `Google`), optional Contacts (`CALL`/`SMS`), `RECENT` apps strip, `[NEW]` install tags, auto-categories, and 1-tap `WEB / MAPS / PLAY` fallbacks.
 - **Work Profile & Private Space Support:** Multi-profile `LauncherApps` integration with `[W]` badges and a 1-tap pause/resume Work toggle.
 - **Persian Solar Hijri (Shamsi) Calendar:** Switch effortlessly between `GREGORIAN`, `SHAMSI`, and `DUAL` modes across Home, Lunar Dial, and Dynamic Calendar icon.
 - **Swipeable Widget Bay (11 Modular Widgets):** Weather & World Clock, AI Quota Tracker, 7-Day Habits Matrix, Calendar Agenda & D-Day Countdown, Dot-Matrix Pedometer & Screen Time, Hardware Controls, Pomodoro Focus Timer, Magnetic Compass, Media Transport Deck, Quick Checklist, and **Multi-Slot Native Android Widgets** (up to 5 third-party widgets with `S / M / L` heights).
