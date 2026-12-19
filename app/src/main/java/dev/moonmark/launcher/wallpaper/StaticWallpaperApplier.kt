@@ -10,11 +10,12 @@ import android.os.Build
 import android.view.WindowManager
 import dev.moonmark.launcher.model.WallpaperTarget
 import dev.moonmark.launcher.theme.PixelTypefaceCache
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Generates exact-resolution zero-battery static MOONMARK wallpapers for Lock Screen / Home Screen
+ * Generates exact-resolution zero-battery static Moonmark wallpapers for Lock Screen / Home Screen
  * and provides safe Live Wallpaper picker launch + active status checks.
  */
 object StaticWallpaperApplier {
@@ -24,16 +25,24 @@ object StaticWallpaperApplier {
         config: WallpaperRenderConfig,
         target: WallpaperTarget
     ): Result<Unit> = withContext(Dispatchers.Default) {
-        runCatching {
+        try {
             val appCtx = context.applicationContext
+            val manager = WallpaperManager.getInstance(appCtx)
+            if (!manager.isWallpaperSupported || !manager.isSetWallpaperAllowed) {
+                return@withContext Result.failure(IllegalStateException("WALLPAPER CHANGE BLOCKED"))
+            }
             val dm = appCtx.resources.displayMetrics
             val (rawW, rawH) = resolveScreenSize(appCtx, dm.widthPixels, dm.heightPixels)
-            val dims = WallpaperMath.computeExportDimensions(rawW, rawH, config.liteMode)
+            // Keep natural portrait aspect on phones; preserve native landscape dimensions on tablets
+            val isTablet = appCtx.resources.configuration.smallestScreenWidthDp >= 600
+            val targetW = if (isTablet) rawW else minOf(rawW, rawH)
+            val targetH = if (isTablet) rawH else maxOf(rawW, rawH)
+            val dims = WallpaperMath.computeExportDimensions(targetW, targetH, config.liteMode)
 
             val bitmap = Bitmap.createBitmap(dims.width, dims.height, Bitmap.Config.ARGB_8888)
             try {
                 val canvas = Canvas(bitmap)
-                val scaledDensity = dm.density * (dims.width.toFloat() / rawW.coerceAtLeast(1).toFloat())
+                val scaledDensity = dm.density * (dims.width.toFloat() / targetW.coerceAtLeast(1).toFloat())
                 val typeface = PixelTypefaceCache.get(appCtx, config.displayFont)
                 MoonmarkWallpaperRenderer().draw(
                     canvas = canvas,
@@ -41,14 +50,13 @@ object StaticWallpaperApplier {
                     height = dims.height,
                     density = scaledDensity.coerceAtLeast(1f),
                     config = config,
-                    timeSec = 1.6f, // Pleasing non-zero phase for waves/rings
+                    timeSec = 1.6f,
                     parallaxOffset = 0.5f,
                     ripples = emptyList(),
                     typeface = typeface,
                     allowFrameMarks = config.showFrameMarks
                 )
 
-                val manager = WallpaperManager.getInstance(appCtx)
                 val flags = when (target) {
                     WallpaperTarget.HOME -> WallpaperManager.FLAG_SYSTEM
                     WallpaperTarget.LOCK -> WallpaperManager.FLAG_LOCK
@@ -58,7 +66,11 @@ object StaticWallpaperApplier {
             } finally {
                 bitmap.recycle()
             }
-            Unit
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 

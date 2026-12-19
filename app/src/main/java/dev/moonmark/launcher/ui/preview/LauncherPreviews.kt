@@ -61,8 +61,7 @@ private val noopWidgetCallbacks = WidgetBayCallbacks(
     onToggleChecklist = {},
     onRemoveChecklist = {},
     onClearCompletedChecklist = {},
-    onPickNativeWidget = {},
-    onClearNativeWidget = {}
+    onPickNativeWidget = {}
 )
 
 private fun sampleApps(): List<AppEntry> = listOf(
@@ -101,7 +100,7 @@ private fun sampleUiState(
         lastBreakMinutes = 26L,
         checklistItems = listOf(
             ChecklistItem("1", "Review launcher typography", true, 1L),
-            ChecklistItem("2", "Ship MOONMARK Phase 1", false, 2L),
+            ChecklistItem("2", "Explore Lunar Flight Deck", false, 2L),
             ChecklistItem("3", "Walk 20 min without phone", false, 3L)
         )
     )

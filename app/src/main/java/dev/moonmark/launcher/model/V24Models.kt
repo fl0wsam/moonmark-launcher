@@ -87,20 +87,18 @@ object HostedWidgetSlotCodec {
     fun encode(slots: List<HostedWidgetSlot>): String {
         if (slots.isEmpty()) return ""
         return slots.take(5).joinToString(REC_SEP.toString()) { s ->
-            val safeLabel = s.label.replace('\t', ' ').replace('\n', ' ').trim()
+            val safeLabel = CodecText.escape(s.label.trim())
             "${s.widgetId}$FIELD_SEP$safeLabel$FIELD_SEP${s.size.name}"
         }
     }
 
     fun decode(raw: String): List<HostedWidgetSlot> {
-        if (raw.isBlank()) return emptyList()
-        return raw.split(REC_SEP)
-            .filter { it.isNotBlank() }
+        return CodecText.splitLines(raw)
             .mapNotNull { line ->
                 val parts = line.split(FIELD_SEP, limit = 3)
                 val id = parts.getOrNull(0)?.toIntOrNull() ?: return@mapNotNull null
                 if (id < 0) return@mapNotNull null
-                val label = parts.getOrNull(1).orEmpty().ifBlank { "ANDROID WIDGET" }
+                val label = CodecText.unescape(parts.getOrNull(1).orEmpty()).ifBlank { "ANDROID WIDGET" }
                 val size = runCatching { WidgetHeightSize.valueOf(parts.getOrNull(2).orEmpty()) }
                     .getOrDefault(WidgetHeightSize.MEDIUM)
                 HostedWidgetSlot(widgetId = id, label = label, size = size)
@@ -117,23 +115,28 @@ object PinnedShortcutCodec {
     fun encode(items: List<PinnedShortcutEntry>): String {
         if (items.isEmpty()) return ""
         return items.take(16).joinToString(REC_SEP.toString()) { item ->
-            val safeLabel = item.label.replace('\t', ' ').replace('\n', ' ').trim()
-            "${item.id}$FIELD_SEP${item.packageName}$FIELD_SEP${item.shortcutId}$FIELD_SEP$safeLabel$FIELD_SEP${item.userSerial}"
+            val safeId = CodecText.escape(item.id)
+            val safePkg = CodecText.escape(item.packageName)
+            val safeShortcutId = CodecText.escape(item.shortcutId)
+            val safeLabel = CodecText.escape(item.label.trim())
+            "$safeId$FIELD_SEP$safePkg$FIELD_SEP$safeShortcutId$FIELD_SEP$safeLabel$FIELD_SEP${item.userSerial}"
         }
     }
 
     fun decode(raw: String): List<PinnedShortcutEntry> {
-        if (raw.isBlank()) return emptyList()
-        return raw.split(REC_SEP)
-            .filter { it.isNotBlank() }
+        return CodecText.splitLines(raw)
             .mapNotNull { line ->
                 val parts = line.split(FIELD_SEP, limit = 5)
                 if (parts.size < 4) return@mapNotNull null
+                val id = CodecText.unescape(parts[0])
+                val pkg = CodecText.unescape(parts[1])
+                val shortcutId = CodecText.unescape(parts[2])
+                if (id.isBlank() || pkg.isBlank() || shortcutId.isBlank()) return@mapNotNull null
                 PinnedShortcutEntry(
-                    id = parts[0],
-                    packageName = parts[1],
-                    shortcutId = parts[2],
-                    label = parts[3].ifBlank { "SHORTCUT" },
+                    id = id,
+                    packageName = pkg,
+                    shortcutId = shortcutId,
+                    label = CodecText.unescape(parts[3]).ifBlank { "SHORTCUT" },
                     userSerial = parts.getOrNull(4)?.toLongOrNull() ?: 0L
                 )
             }

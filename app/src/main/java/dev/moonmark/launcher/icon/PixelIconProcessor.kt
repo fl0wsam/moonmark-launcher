@@ -37,6 +37,34 @@ object PixelIconKernel {
     }
 
     /**
+     * Returns true when a native monochrome alpha mask contains a usable silhouette:
+     * neither nearly empty/transparent nor a full-bleed opaque plate carrying RGB detail.
+     */
+    fun hasUsableAlphaMask(src: IntArray): Boolean {
+        if (src.isEmpty()) return false
+        var visibleCount = 0
+        var opaqueCount = 0
+        var minLuma = 1f
+        var maxLuma = 0f
+        for (pixel in src) {
+            val alpha = (pixel ushr 24) and 0xFF
+            if (alpha >= 24) {
+                visibleCount++
+                if (alpha >= 120) {
+                    val l = computePerceptualLuma(pixel)
+                    if (l < minLuma) minLuma = l
+                    if (l > maxLuma) maxLuma = l
+                    opaqueCount++
+                }
+            }
+        }
+        val coverage = visibleCount.toFloat() / src.size.toFloat()
+        if (coverage < 0.02f || coverage > 0.88f) return false
+        if (coverage > 0.60f && opaqueCount > 0 && (maxLuma - minLuma) > 0.25f) return false
+        return true
+    }
+
+    /**
      * Tints a pure alpha-channel monochrome mask (from Android 13+ AdaptiveIconDrawable.monochrome)
      * directly with [inkArgb], preserving crisp anti-aliased edges for monochrome clarity.
      */
@@ -194,26 +222,29 @@ object PixelIconRenderer {
                     val raw = renderDrawableToBitmap(nativeMono, targetSizePx, adaptiveZoom = true)
                     val pixels = IntArray(raw.width * raw.height)
                     raw.getPixels(pixels, 0, raw.width, 0, 0, raw.width, raw.height)
-                    val tinted = PixelIconKernel.tintAlphaMaskToInk(pixels, inkArgb)
-                    val result = Bitmap.createBitmap(raw.width, raw.height, Bitmap.Config.ARGB_8888)
-                    result.setPixels(tinted, 0, raw.width, 0, 0, raw.width, raw.height)
+                    val usable = PixelIconKernel.hasUsableAlphaMask(pixels)
+                    if (usable) {
+                        val tinted = PixelIconKernel.tintAlphaMaskToInk(pixels, inkArgb)
+                        val result = Bitmap.createBitmap(raw.width, raw.height, Bitmap.Config.ARGB_8888)
+                        result.setPixels(tinted, 0, raw.width, 0, 0, raw.width, raw.height)
+                        raw.recycle()
+                        return result.asImageBitmap()
+                    }
                     raw.recycle()
-                    result.asImageBitmap()
-                } else {
-                    val raw = renderDrawableToBitmap(drawable, targetSizePx, adaptiveZoom = false)
-                    val pixels = IntArray(raw.width * raw.height)
-                    raw.getPixels(pixels, 0, raw.width, 0, 0, raw.width, raw.height)
-                    val processed = PixelIconKernel.processMonochromePixels(
-                        src = pixels,
-                        inkArgb = inkArgb,
-                        bgArgb = bgArgb,
-                        isDarkTheme = isDarkTheme
-                    )
-                    val result = Bitmap.createBitmap(raw.width, raw.height, Bitmap.Config.ARGB_8888)
-                    result.setPixels(processed, 0, raw.width, 0, 0, raw.width, raw.height)
-                    raw.recycle()
-                    result.asImageBitmap()
                 }
+                val raw = renderDrawableToBitmap(drawable, targetSizePx, adaptiveZoom = false)
+                val pixels = IntArray(raw.width * raw.height)
+                raw.getPixels(pixels, 0, raw.width, 0, 0, raw.width, raw.height)
+                val processed = PixelIconKernel.processMonochromePixels(
+                    src = pixels,
+                    inkArgb = inkArgb,
+                    bgArgb = bgArgb,
+                    isDarkTheme = isDarkTheme
+                )
+                val result = Bitmap.createBitmap(raw.width, raw.height, Bitmap.Config.ARGB_8888)
+                result.setPixels(processed, 0, raw.width, 0, 0, raw.width, raw.height)
+                raw.recycle()
+                result.asImageBitmap()
             }
 
             LauncherIconStyle.PIXEL_1BIT,
@@ -223,27 +254,30 @@ object PixelIconRenderer {
                     val small = renderDrawableToBitmap(nativeMono, grid, adaptiveZoom = true)
                     val pixels = IntArray(grid * grid)
                     small.getPixels(pixels, 0, grid, 0, 0, grid, grid)
-                    val bits = PixelIconKernel.thresholdAlphaMaskTo1Bit(pixels, inkArgb)
-                    val pixelBitmap = Bitmap.createBitmap(grid, grid, Bitmap.Config.ARGB_8888)
-                    pixelBitmap.setPixels(bits, 0, grid, 0, 0, grid, grid)
+                    val usable = PixelIconKernel.hasUsableAlphaMask(pixels)
+                    if (usable) {
+                        val bits = PixelIconKernel.thresholdAlphaMaskTo1Bit(pixels, inkArgb)
+                        val pixelBitmap = Bitmap.createBitmap(grid, grid, Bitmap.Config.ARGB_8888)
+                        pixelBitmap.setPixels(bits, 0, grid, 0, 0, grid, grid)
+                        small.recycle()
+                        return pixelBitmap.asImageBitmap()
+                    }
                     small.recycle()
-                    pixelBitmap.asImageBitmap()
-                } else {
-                    val small = renderDrawableToBitmap(drawable, grid, adaptiveZoom = false)
-                    val pixels = IntArray(grid * grid)
-                    small.getPixels(pixels, 0, grid, 0, 0, grid, grid)
-                    val dithered = PixelIconKernel.processPixel1BitPixels(
-                        src = pixels,
-                        width = grid,
-                        height = grid,
-                        inkArgb = inkArgb,
-                        isDarkTheme = isDarkTheme
-                    )
-                    val pixelBitmap = Bitmap.createBitmap(grid, grid, Bitmap.Config.ARGB_8888)
-                    pixelBitmap.setPixels(dithered, 0, grid, 0, 0, grid, grid)
-                    small.recycle()
-                    pixelBitmap.asImageBitmap()
                 }
+                val small = renderDrawableToBitmap(drawable, grid, adaptiveZoom = false)
+                val pixels = IntArray(grid * grid)
+                small.getPixels(pixels, 0, grid, 0, 0, grid, grid)
+                val dithered = PixelIconKernel.processPixel1BitPixels(
+                    src = pixels,
+                    width = grid,
+                    height = grid,
+                    inkArgb = inkArgb,
+                    isDarkTheme = isDarkTheme
+                )
+                val pixelBitmap = Bitmap.createBitmap(grid, grid, Bitmap.Config.ARGB_8888)
+                pixelBitmap.setPixels(dithered, 0, grid, 0, 0, grid, grid)
+                small.recycle()
+                pixelBitmap.asImageBitmap()
             }
 
             LauncherIconStyle.GLYPH_BADGE -> {
@@ -259,17 +293,19 @@ object PixelIconRenderer {
     ): Bitmap {
         val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        val oldBounds = drawable.copyBounds()
+        val safeDrawable = runCatching { drawable.constantState?.newDrawable()?.mutate() }
+            .getOrNull() ?: drawable.mutate()
+        val oldBounds = safeDrawable.copyBounds()
         if (adaptiveZoom) {
             // AdaptiveIconDrawable monochrome layers have 18dp padding on each side of a 108dp canvas;
             // scaling by ~1.36x centers the actual glyph cleanly inside MOONMARK's icon tile.
             val inset = (-sizePx * 0.18f).roundToInt()
-            drawable.setBounds(inset, inset, sizePx - inset, sizePx - inset)
+            safeDrawable.setBounds(inset, inset, sizePx - inset, sizePx - inset)
         } else {
-            drawable.setBounds(0, 0, sizePx, sizePx)
+            safeDrawable.setBounds(0, 0, sizePx, sizePx)
         }
-        drawable.draw(canvas)
-        drawable.bounds = oldBounds
+        safeDrawable.draw(canvas)
+        safeDrawable.bounds = oldBounds
         return bitmap
     }
 }

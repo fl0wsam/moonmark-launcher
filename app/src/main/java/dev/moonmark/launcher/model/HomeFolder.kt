@@ -34,16 +34,14 @@ object HomeFolderCodec {
     fun encode(folders: List<HomeFolder>): String {
         if (folders.isEmpty()) return ""
         return folders.joinToString(RECORD_SEP.toString()) { f ->
-            val keys = f.componentKeys.distinct().joinToString(KEY_SEP.toString()) { escape(it) }
+            val keys = f.componentKeys.distinct().joinToString(KEY_SEP.toString()) { CodecText.escape(it, escapePipe = true) }
             val enlarged = if (f.isEnlarged) "1" else "0"
-            "${escape(f.id)}$FIELD_SEP${escape(f.title)}$FIELD_SEP${f.glyph.name}$FIELD_SEP$enlarged$FIELD_SEP$keys"
+            "${CodecText.escape(f.id, escapePipe = true)}$FIELD_SEP${CodecText.escape(f.title, escapePipe = true)}$FIELD_SEP${f.glyph.name}$FIELD_SEP$enlarged$FIELD_SEP$keys"
         }
     }
 
     fun decode(raw: String): List<HomeFolder> {
-        if (raw.isBlank()) return emptyList()
-        return raw.split(RECORD_SEP)
-            .filter { it.isNotBlank() }
+        return CodecText.splitLines(raw)
             .mapNotNull { line ->
                 val parts = line.split(FIELD_SEP, limit = 5)
                 if (parts.size < 5) return@mapNotNull null
@@ -51,46 +49,16 @@ object HomeFolderCodec {
                 val keys = if (parts[4].isBlank()) {
                     emptyList()
                 } else {
-                    parts[4].split(KEY_SEP).filter { it.isNotBlank() }.map { unescape(it) }
+                    parts[4].split(KEY_SEP).filter { it.isNotBlank() }.map { CodecText.unescape(it) }
                 }
                 HomeFolder(
-                    id = unescape(parts[0]),
-                    title = unescape(parts[1]),
+                    id = CodecText.unescape(parts[0]),
+                    title = CodecText.unescape(parts[1]),
                     glyph = glyph,
                     componentKeys = keys,
                     isEnlarged = parts[3] == "1"
                 )
             }
-    }
-
-    private fun escape(value: String): String =
-        value
-            .replace("\\", "\\\\")
-            .replace("\t", "\\t")
-            .replace("\n", "\\n")
-            .replace("|", "\\p")
-            .replace("\r", "")
-
-    private fun unescape(value: String): String {
-        val sb = StringBuilder(value.length)
-        var i = 0
-        while (i < value.length) {
-            val ch = value[i]
-            if (ch == '\\' && i + 1 < value.length) {
-                when (value[i + 1]) {
-                    '\\' -> sb.append('\\')
-                    't' -> sb.append('\t')
-                    'n' -> sb.append('\n')
-                    'p' -> sb.append('|')
-                    else -> sb.append(value[i + 1])
-                }
-                i += 2
-            } else {
-                sb.append(ch)
-                i++
-            }
-        }
-        return sb.toString()
     }
 }
 
@@ -106,48 +74,23 @@ object AppAliasCodec {
         return aliases.entries
             .filter { it.key.isNotBlank() && it.value.isNotBlank() }
             .joinToString(RECORD_SEP.toString()) { (k, v) ->
-                "${escape(k)}$FIELD_SEP${escape(v.trim())}"
+                "${CodecText.escape(k)}$FIELD_SEP${CodecText.escape(v.trim())}"
             }
     }
 
     fun decode(raw: String): Map<String, String> {
-        if (raw.isBlank()) return emptyMap()
         val out = LinkedHashMap<String, String>()
-        raw.split(RECORD_SEP).filter { it.isNotBlank() }.forEach { line ->
+        CodecText.splitLines(raw).forEach { line ->
             val parts = line.split(FIELD_SEP, limit = 2)
             if (parts.size == 2) {
-                val k = unescape(parts[0])
-                val v = unescape(parts[1]).trim()
+                val k = CodecText.unescape(parts[0])
+                val v = CodecText.unescape(parts[1]).trim()
                 if (k.isNotBlank() && v.isNotBlank()) {
                     out[k] = v
                 }
             }
         }
         return out
-    }
-
-    private fun escape(value: String): String =
-        value.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "")
-
-    private fun unescape(value: String): String {
-        val sb = StringBuilder(value.length)
-        var i = 0
-        while (i < value.length) {
-            val ch = value[i]
-            if (ch == '\\' && i + 1 < value.length) {
-                when (value[i + 1]) {
-                    '\\' -> sb.append('\\')
-                    't' -> sb.append('\t')
-                    'n' -> sb.append('\n')
-                    else -> sb.append(value[i + 1])
-                }
-                i += 2
-            } else {
-                sb.append(ch)
-                i++
-            }
-        }
-        return sb.toString()
     }
 }
 

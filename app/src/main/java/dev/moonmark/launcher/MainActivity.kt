@@ -15,6 +15,17 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import dev.moonmark.launcher.data.LauncherBackupCodec
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -26,12 +37,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,6 +60,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.moonmark.launcher.data.PrivateVaultAuthManager
+import dev.moonmark.launcher.icon.DynamicIconTime
+import dev.moonmark.launcher.icon.LocalDynamicIconTime
 import dev.moonmark.launcher.theme.LocalLauncherPalette
 import dev.moonmark.launcher.theme.MoonmarkTheme
 import dev.moonmark.launcher.theme.paletteFor
@@ -172,17 +187,24 @@ private fun LauncherRoot(
         contract = ActivityResultContracts.RequestPermission()
     ) { viewModel.onContactsPermissionResult() }
 
+    val ioScope = rememberCoroutineScope()
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
         if (uri != null) {
-            val ok = runCatching {
-                activity.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(viewModel.buildBackupJson().toByteArray(Charsets.UTF_8))
+            ioScope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val json = viewModel.buildBackupJsonAsync()
+                        val stream = activity.contentResolver.openOutputStream(uri) ?: return@runCatching false
+                        stream.use { out ->
+                            out.write(json.toByteArray(Charsets.UTF_8))
+                        }
+                        true
+                    }.getOrDefault(false)
                 }
-                true
-            }.getOrDefault(false)
-            viewModel.notifyBackupExported(ok)
+                viewModel.notifyBackupExported(ok)
+            }
         }
     }
 
@@ -190,15 +212,28 @@ private fun LauncherRoot(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            val content = runCatching {
-                activity.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
-                    it.readText()
+            ioScope.launch {
+                val content = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val stream = activity.contentResolver.openInputStream(uri) ?: return@runCatching null
+                        stream.use { input ->
+                            val buf = ByteArray(LauncherBackupCodec.MAX_IMPORT_BYTES + 1)
+                            var total = 0
+                            while (total < buf.size) {
+                                val read = input.read(buf, total, buf.size - total)
+                                if (read <= 0) break
+                                total += read
+                            }
+                            if (total > LauncherBackupCodec.MAX_IMPORT_BYTES) null
+                            else String(buf, 0, total, Charsets.UTF_8)
+                        }
+                    }.getOrNull()
                 }
-            }.getOrNull()
-            if (content != null) {
-                viewModel.restoreFromBackupJson(content)
-            } else {
-                viewModel.notifyBackupExported(false)
+                if (content != null) {
+                    viewModel.restoreFromBackupJson(content)
+                } else {
+                    viewModel.notifyBackupImportFailed()
+                }
             }
         }
     }
@@ -207,13 +242,16 @@ private fun LauncherRoot(
         {
             PrivateVaultAuthManager.authenticate(
                 activity = activity,
+                hasVaultPin = viewModel.uiState.value.settings.hasVaultPin,
                 onAuthenticated = viewModel::unlockVaultDirectly,
-                onFallbackToVaultPin = viewModel::openVaultPinChallenge
+                onFallbackToVaultPin = viewModel::openVaultPinChallenge,
+                onLockedOut = { viewModel.showStatusBanner(it.uppercase()) },
+                onAuthError = { viewModel.showStatusBanner(it.uppercase()) }
             )
         }
     }
 
-    var pendingWidgetId by remember { mutableIntStateOf(-1) }
+    var pendingWidgetId by rememberSaveable { mutableIntStateOf(-1) }
 
     val widgetConfigureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -221,7 +259,9 @@ private fun LauncherRoot(
         val id = pendingWidgetId
         pendingWidgetId = -1
         if (result.resultCode == Activity.RESULT_OK && id >= 0) {
-            viewModel.onNativeWidgetBound(id, widgetHostManager.getWidgetLabel(id))
+            viewModel.onNativeWidgetBound(id, widgetHostManager.getWidgetLabel(id)) { evicted ->
+                evicted.forEach { widgetHostManager.deleteWidgetId(it) }
+            }
         } else if (id >= 0) {
             widgetHostManager.deleteWidgetId(id)
         }
@@ -236,10 +276,15 @@ private fun LauncherRoot(
             val configIntent = widgetHostManager.createConfigureIntentIfNeeded(id)
             if (configIntent != null) {
                 pendingWidgetId = id
-                widgetConfigureLauncher.launch(configIntent)
+                runCatching { widgetConfigureLauncher.launch(configIntent) }.onFailure {
+                    pendingWidgetId = -1
+                    widgetHostManager.deleteWidgetId(id)
+                }
             } else {
                 pendingWidgetId = -1
-                viewModel.onNativeWidgetBound(id, widgetHostManager.getWidgetLabel(id))
+                viewModel.onNativeWidgetBound(id, widgetHostManager.getWidgetLabel(id)) { evicted ->
+                    evicted.forEach { widgetHostManager.deleteWidgetId(it) }
+                }
             }
         } else {
             if (id >= 0) widgetHostManager.deleteWidgetId(id)
@@ -290,12 +335,13 @@ private fun LauncherRoot(
             onPickNativeWidget = {
                 val allocated = widgetHostManager.allocateWidgetId()
                 pendingWidgetId = allocated
-                widgetPickLauncher.launch(widgetHostManager.createPickIntent(allocated))
-            },
-            onClearNativeWidget = {
-                val existingId = state.settings.hostedAppWidgetId
-                if (existingId >= 0) widgetHostManager.deleteWidgetId(existingId)
-                viewModel.clearNativeWidget()
+                runCatching {
+                    widgetPickLauncher.launch(widgetHostManager.createPickIntent(allocated))
+                }.onFailure {
+                    pendingWidgetId = -1
+                    widgetHostManager.deleteWidgetId(allocated)
+                    viewModel.showStatusBanner("WIDGET PICKER UNAVAILABLE")
+                }
             },
             onRemoveHostedWidget = { widgetId ->
                 widgetHostManager.deleteWidgetId(widgetId)
@@ -313,6 +359,7 @@ private fun LauncherRoot(
 
     BackHandler(enabled = true) {
         when {
+            state.showSetupWizard -> viewModel.completeSetupWizard()
             state.contextMenuApp != null -> viewModel.dismissAppContextMenu()
             state.frictionChallenge != null -> viewModel.dismissFrictionChallenge(countAsResisted = true)
             state.vaultMode != VaultUiMode.CLOSED -> viewModel.closeVault()
@@ -329,12 +376,33 @@ private fun LauncherRoot(
         state.settings.focusLockEnabled
     val liteMode = state.settings.litePerformanceMode
 
+    val hasFullOverlay = state.isDrawerOpen ||
+        state.isSettingsOpen ||
+        state.vaultMode != VaultUiMode.CLOSED ||
+        state.frictionChallenge != null ||
+        state.openFolderId != null ||
+        state.isNotificationDigestOpen ||
+        state.contextMenuApp != null ||
+        state.showSetupWizard
+
+    val dynamicIconTime = remember(state.telemetry.dayOfYearLabel, state.telemetry.hoursMinutes) {
+        val nowTime = java.time.LocalTime.now()
+        DynamicIconTime(
+            date = java.time.LocalDate.now(),
+            hour = nowTime.hour,
+            minute = nowTime.minute
+        )
+    }
+
+    CompositionLocalProvider(LocalDynamicIconTime provides dynamicIconTime) {
     Box(modifier = Modifier.fillMaxSize()) {
         HomeScreen(
             state = state,
             iconCache = viewModel.iconCache,
             widgetCallbacks = widgetCallbacks,
             widgetHostManager = widgetHostManager,
+            isOccluded = hasFullOverlay,
+            modifier = if (hasFullOverlay) Modifier.semantics { hideFromAccessibility() } else Modifier,
             onAppClick = viewModel::onAppClicked,
             onAppLongClick = viewModel::openAppContextMenu,
             onMovePinnedApp = viewModel::movePinnedApp,
@@ -499,18 +567,20 @@ private fun LauncherRoot(
             state.settings.folders.firstOrNull { it.id == state.openFolderId }
         }
         if (activeFolder != null) {
-            val byKey = remember(state.allApps) { state.allApps.associateBy { it.componentKey } }
-            val folderApps = activeFolder.componentKeys
-                .filter { it !in state.settings.vaultedComponents }
-                .mapNotNull { byKey[it] }
+            val nonVaultedApps = remember(state.allApps, state.settings.vaultedComponents) {
+                state.allApps.filter { it.componentKey !in state.settings.vaultedComponents }
+            }
+            val byKey = remember(nonVaultedApps) { nonVaultedApps.associateBy { it.componentKey } }
+            val folderApps = activeFolder.componentKeys.mapNotNull { byKey[it] }
             FolderModalOverlay(
                 folder = activeFolder,
                 folderApps = folderApps,
-                allApps = state.allApps.filter { it.componentKey !in state.settings.vaultedComponents },
+                allApps = nonVaultedApps,
                 settings = state.settings,
                 iconCache = viewModel.iconCache,
                 unreadCounts = state.notifications.countsByPackage,
                 focusLockActive = focusLockActive,
+                effectiveFrictionMode = state.effectivePolicy.effectiveFrictionMode,
                 onLaunchApp = { app ->
                     viewModel.closeFolder()
                     viewModel.onAppClicked(app)
@@ -545,9 +615,13 @@ private fun LauncherRoot(
                 allApps = state.allApps,
                 settings = state.settings,
                 iconCache = viewModel.iconCache,
+                failedAttempts = state.vaultFailedAttempts,
+                lockoutUntilElapsedMs = state.vaultLockoutUntilElapsedMs,
+                isVerifyingPin = state.isVerifyingVaultPin,
                 onPlayKeySound = viewModel::playKeySound,
-                onPinVerified = viewModel::unlockVaultDirectly,
-                onPinMismatch = viewModel::onVaultPinMismatch,
+                onSubmitPin = viewModel::submitVaultPin,
+                onSetupPin = viewModel::setupVaultPin,
+                onSetupMismatch = viewModel::onVaultSetupMismatch,
                 onUpdateVaultPin = viewModel::updateVaultPin,
                 onLaunchVaultApp = viewModel::launchVaultApp,
                 onToggleVaultApp = viewModel::setVaultedApp,
@@ -591,6 +665,7 @@ private fun LauncherRoot(
                 isGuarded = targetApp.componentKey in state.settings.guardedComponents,
                 folders = state.settings.folders,
                 shortcuts = state.contextMenuShortcuts,
+                hapticsEnabled = state.settings.hapticsEnabled,
                 onLaunchShortcut = viewModel::launchAppShortcut,
                 onTogglePin = { viewModel.togglePinApp(targetApp) },
                 onMovePinned = { delta -> viewModel.movePinnedApp(targetApp, delta) },
@@ -627,12 +702,14 @@ private fun LauncherRoot(
 
         AnimatedVisibility(
             visible = state.statusBanner != null,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = if (liteMode) EnterTransition.None else fadeIn(),
+            exit = if (liteMode) ExitTransition.None else fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .imePadding()
                 .navigationBarsPadding()
-                .padding(bottom = 78.dp, start = 20.dp, end = 20.dp)
+                .padding(bottom = 84.dp, start = 20.dp, end = 20.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite }
         ) {
             state.statusBanner?.let { banner ->
                 val palette = LocalLauncherPalette.current
@@ -647,10 +724,12 @@ private fun LauncherRoot(
                     Text(
                         text = banner,
                         style = MaterialTheme.typography.labelMedium,
-                        color = palette.background
+                        color = palette.background,
+                        textAlign = TextAlign.Center
                     )
                 }
             }
         }
+    }
     }
 }

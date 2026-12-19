@@ -69,12 +69,12 @@ object PersianCalendarLogic {
 
     fun formatCompactLatin(date: LocalDate): String {
         val s = fromGregorian(date)
-        return String.format("%02d %s %04d", s.day, s.monthShortLatin, s.year)
+        return String.format(java.util.Locale.US, "%02d %s %04d", s.day, s.monthShortLatin, s.year)
     }
 
     fun formatCompactShort(date: LocalDate): String {
         val s = fromGregorian(date)
-        return String.format("%02d %s", s.day, s.monthShortLatin)
+        return String.format(java.util.Locale.US, "%02d %s", s.day, s.monthShortLatin)
     }
 
     fun formatPersian(date: LocalDate): String {

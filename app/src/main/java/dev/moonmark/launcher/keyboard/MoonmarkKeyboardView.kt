@@ -6,14 +6,22 @@ import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.MotionEvent
 import android.view.View
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityManager
 import androidx.compose.ui.graphics.toArgb
+import androidx.core.view.AccessibilityDelegateCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
+import androidx.core.view.accessibility.AccessibilityNodeProviderCompat
 import dev.moonmark.launcher.model.DisplayContrastPreset
 import dev.moonmark.launcher.model.DotGridDensity
 import dev.moonmark.launcher.model.KeyboardHeightPreset
@@ -45,6 +53,7 @@ interface KeyboardViewListener {
     fun onBackspaceDeleteWord()
     fun onCursorMove(delta: Int)
     fun onSelectPixelCategory(category: PixelSymbolCategory)
+    fun onSwitchToNextIme() {}
 }
 
 /**
@@ -60,7 +69,11 @@ class MoonmarkKeyboardView(
 
     private data class LaidOutKey(
         val spec: KeySpec,
-        val rect: RectF
+        val rect: RectF,
+        val usePersianPaint: Boolean = false,
+        val hintPersian: Boolean = false,
+        val fittedTextSize: Float = 0f,
+        val baselineOffset: Float = 0f
     )
 
     private data class TopBarItem(
@@ -73,14 +86,23 @@ class MoonmarkKeyboardView(
         val isEnabled: Boolean = true,
         val isPersian: Boolean = false,
         val showThemeDot: Boolean = false,
-        val showPixelGridIcon: Boolean = false
+        val showPixelGridIcon: Boolean = false,
+        val fittedTextSize: Float = 0f,
+        val textWidth: Float = 0f,
+        val baselineOffset: Float = 0f
     )
 
     private var visualConfig: KeyboardVisualConfig = KeyboardVisualConfig()
     private var palette: LauncherPalette = paletteFor(visualConfig.themeId, visualConfig.contrast)
     private var runtimeState: KeyboardRuntimeState = KeyboardRuntimeState()
+    private var cachedRowsState: KeyboardRuntimeState? = null
+    private var cachedBuiltRows: List<List<KeySpec>> = emptyList()
     private var hasClipboardText: Boolean = false
     private var bottomInsetPx: Int = 0
+    private var hoveredVirtualId: Int = View.NO_ID
+    private val tempBoundsRect = Rect()
+    private val tempScreenLoc = IntArray(2)
+    private val accessibilityManager = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
 
     private val dp: Float = resources.displayMetrics.density.coerceAtLeast(1f)
     private val handler = Handler(Looper.getMainLooper())
@@ -108,6 +130,7 @@ class MoonmarkKeyboardView(
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val dotShaderPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private var cachedDotShaderKey: String = ""
+    private var cachedDotShaderBitmap: Bitmap? = null
     private val keyFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val keyStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
@@ -121,13 +144,19 @@ class MoonmarkKeyboardView(
     private val iconFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val iconPath = Path()
     private val previewRect = RectF()
+    private val reusableFm = Paint.FontMetrics()
 
     private var pixelTypeface: Typeface = PixelTypefaceCache.get(context, visualConfig.bodyFont)
     private val persianTypeface: Typeface = PixelTypefaceCache.persianFallback(bold = true)
 
     private val longPressRunnable = Runnable {
         val target = activeKey ?: return@Runnable
-        if (target.spec.alternates.isNotEmpty() && !isSpaceTrackpad) {
+        if (target.spec.action == KeyAction.SWITCH_LANGUAGE) {
+            activeKey = null
+            listener.onKeyFeedback(isAction = true)
+            listener.onSwitchToNextIme()
+            invalidate()
+        } else if (target.spec.alternates.isNotEmpty() && !isSpaceTrackpad) {
             openAlternatePopup(target)
             listener.onKeyFeedback(isAction = false)
             invalidate()
@@ -148,7 +177,33 @@ class MoonmarkKeyboardView(
     init {
         isClickable = true
         isFocusable = false
-        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        ViewCompat.setAccessibilityDelegate(this, KeyboardAccessibilityDelegate())
+    }
+
+    private fun getBuiltRows(): List<List<KeySpec>> {
+        if (cachedRowsState != runtimeState || cachedBuiltRows.isEmpty()) {
+            cachedRowsState = runtimeState
+            cachedBuiltRows = KeyboardLayoutEngine.buildRows(runtimeState)
+        }
+        return cachedBuiltRows
+    }
+
+    fun applyRuntimeState(
+        state: KeyboardRuntimeState,
+        clipboardAvailable: Boolean
+    ) {
+        val sizeChanged = state.showNumberRow != runtimeState.showNumberRow ||
+            state.page != runtimeState.page
+        runtimeState = state
+        hasClipboardText = clipboardAvailable
+        if (sizeChanged) {
+            requestLayout()
+        }
+        if (width > 0 && height > 0) {
+            computeGeometry(width, height)
+        }
+        invalidate()
     }
 
     fun applyConfig(
@@ -197,7 +252,7 @@ class MoonmarkKeyboardView(
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
-        val rows = KeyboardLayoutEngine.buildRows(runtimeState)
+        val rows = getBuiltRows()
         val rowCount = rows.size.coerceAtLeast(4)
         val hasSlimNumberRow = runtimeState.page == KeyboardPage.ALPHA && runtimeState.showNumberRow && rowCount >= 5
 
@@ -227,6 +282,7 @@ class MoonmarkKeyboardView(
     private fun rebuildDotShaderIfNeeded() {
         if (!visualConfig.showDotBackdrop) {
             dotShaderPaint.shader = null
+            cachedDotShaderBitmap = null
             cachedDotShaderKey = ""
             return
         }
@@ -254,6 +310,16 @@ class MoonmarkKeyboardView(
             c.drawCircle(center, center, dotR, p)
         }
         dotShaderPaint.shader = BitmapShader(tileBitmap, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+        // Avoid calling recycle() while HWUI RenderThread may still draw the previous DisplayList
+        cachedDotShaderBitmap = tileBitmap
+    }
+
+    override fun onDetachedFromWindow() {
+        clearActiveGestures()
+        dotShaderPaint.shader = null
+        cachedDotShaderBitmap = null
+        cachedDotShaderKey = ""
+        super.onDetachedFromWindow()
     }
 
     private fun computeGeometry(viewW: Int, viewH: Int) {
@@ -278,11 +344,14 @@ class MoonmarkKeyboardView(
             val availW = usableW - topGap * cats.size
             cats.forEach { cat ->
                 val itemW = availW * (1f / totalWeight)
+                val isFa = runtimeState.language == KeyboardLanguage.FA
+                val tabLabel = if (isFa) cat.labelFa else cat.label
                 topItems += TopBarItem(
-                    label = cat.label,
+                    label = tabLabel,
                     rect = RectF(curX, topBarTop, curX + itemW, topBarTop + topBarH),
                     pixelCategory = cat,
-                    isActive = runtimeState.pixelCategory == cat
+                    isActive = runtimeState.pixelCategory == cat,
+                    isPersian = isFa
                 )
                 curX += itemW + topGap
             }
@@ -365,10 +434,31 @@ class MoonmarkKeyboardView(
                 curX += itemW + topGap
             }
         }
-        topBarItems = topItems
+        topBarItems = topItems.map { item ->
+            labelPaint.typeface = if (item.isPersian) persianTypeface else pixelTypeface
+            val iconExtraW = when {
+                item.showThemeDot -> 11f * dp
+                item.showPixelGridIcon -> 14f * dp
+                else -> 0f
+            }
+            val textSize = fitTextSize(
+                text = item.label,
+                maxWidth = item.rect.width() - iconExtraW - 10f * dp,
+                preferredSp = if (item.isPersian) 11.5f else 10.5f * fontScaleFactor()
+            )
+            labelPaint.textSize = textSize
+            val textW = labelPaint.measureText(item.label)
+            labelPaint.getFontMetrics(reusableFm)
+            val baselineOffset = -(reusableFm.ascent + reusableFm.descent) * 0.5f
+            item.copy(
+                fittedTextSize = textSize,
+                textWidth = textW,
+                baselineOffset = baselineOffset
+            )
+        }
 
         // 2. Main key rows (slim 0.78x number row + full-proportion letter/action rows)
-        val rows = KeyboardLayoutEngine.buildRows(runtimeState)
+        val rows = getBuiltRows()
         val gridTop = topBarTop + topBarH + 6f * dp
         val gridBottom = (viewH - bottomInsetPx - 6f * dp).coerceAtLeast(gridTop + 40f)
         val rowGap = 5f * dp
@@ -398,9 +488,39 @@ class MoonmarkKeyboardView(
             var curX = sideMargin + rowInset
             row.forEach { spec ->
                 val kw = totalKeyW * (spec.weight / rowWeightSum)
+                val rect = RectF(curX, top, curX + kw, bottom)
+                val usePersian = spec.isPersianScript ||
+                    (KeyboardTextLogic.isPersianOrArabic(spec.label) && spec.action != KeyAction.SPACE)
+                val hintPersian = spec.hint.isNotEmpty() && KeyboardTextLogic.isPersianOrArabic(spec.hint)
+                labelPaint.typeface = when {
+                    spec.isEmoji -> Typeface.DEFAULT
+                    usePersian -> persianTypeface
+                    else -> pixelTypeface
+                }
+                val baseSp = when {
+                    spec.action == KeyAction.SPACE -> if (usePersian) 12.5f else 10.5f * fontScaleFactor()
+                    spec.isEmoji -> 19f
+                    usePersian && (spec.isModifier || spec.isAccent) -> 13f
+                    spec.isModifier || spec.isAccent -> 12.5f * fontScaleFactor()
+                    usePersian -> 18f
+                    spec.label.length > 2 -> 12f * fontScaleFactor()
+                    else -> 17f * fontScaleFactor()
+                }
+                val fitted = fitTextSize(
+                    text = spec.label,
+                    maxWidth = rect.width() - 6f * dp,
+                    preferredSp = baseSp
+                )
+                labelPaint.textSize = fitted
+                labelPaint.getFontMetrics(reusableFm)
+                val baselineOffset = -(reusableFm.ascent + reusableFm.descent) * 0.5f
                 keys += LaidOutKey(
                     spec = spec,
-                    rect = RectF(curX, top, curX + kw, bottom)
+                    rect = rect,
+                    usePersianPaint = usePersian,
+                    hintPersian = hintPersian,
+                    fittedTextSize = fitted,
+                    baselineOffset = baselineOffset
                 )
                 curX += kw + keyGap
             }
@@ -470,19 +590,9 @@ class MoonmarkKeyboardView(
 
             labelPaint.typeface = if (item.isPersian) persianTypeface else pixelTypeface
             labelPaint.color = textColor
-            val iconExtraW = when {
-                item.showThemeDot -> 11f * dp
-                item.showPixelGridIcon -> 14f * dp
-                else -> 0f
-            }
-            labelPaint.textSize = fitTextSize(
-                text = item.label,
-                maxWidth = item.rect.width() - iconExtraW - 10f * dp,
-                preferredSp = 10.5f * fontScaleFactor()
-            )
-            val textW = labelPaint.measureText(item.label)
-            val fm = labelPaint.fontMetrics
-            val baseline = item.rect.centerY() - (fm.ascent + fm.descent) * 0.5f
+            labelPaint.textSize = item.fittedTextSize
+            val textW = item.textWidth
+            val baseline = item.rect.centerY() + item.baselineOffset
 
             if (item.showThemeDot) {
                 val dotSize = 5.5f * dp
@@ -565,8 +675,7 @@ class MoonmarkKeyboardView(
 
             // Secondary long-press corner hint (e.g., ژ on ز, آ on ا, 1 on q)
             if (spec.hint.isNotEmpty() && !pressed) {
-                val hintPersian = KeyboardTextLogic.isPersianOrArabic(spec.hint)
-                hintPaint.typeface = if (hintPersian) persianTypeface else pixelTypeface
+                hintPaint.typeface = if (item.hintPersian) persianTypeface else pixelTypeface
                 hintPaint.color = palette.inkMuted.toArgb()
                 hintPaint.textSize = (8.5f * dp).coerceAtLeast(8f)
                 canvas.drawText(
@@ -602,37 +711,26 @@ class MoonmarkKeyboardView(
                     )
                 }
                 else -> {
-                    val displayLabel = if (spec.action == KeyAction.SPACE && isSpaceTrackpad) {
-                        "◄  CURSOR  ►"
-                    } else {
-                        spec.label
-                    }
-
-                    val usePersianPaint = spec.isPersianScript ||
-                        (KeyboardTextLogic.isPersianOrArabic(displayLabel) && spec.action != KeyAction.SPACE)
-
+                    val trackpadOverride = spec.action == KeyAction.SPACE && isSpaceTrackpad
+                    val displayLabel = if (trackpadOverride) "◄  CURSOR  ►" else spec.label
                     labelPaint.typeface = when {
+                        trackpadOverride -> pixelTypeface
                         spec.isEmoji -> Typeface.DEFAULT
-                        usePersianPaint -> persianTypeface
+                        item.usePersianPaint -> persianTypeface
                         else -> pixelTypeface
                     }
                     labelPaint.color = fgColor
-
-                    val baseSp = when {
-                        spec.action == KeyAction.SPACE -> 10.5f * fontScaleFactor()
-                        spec.isEmoji -> 19f
-                        spec.isModifier || spec.isAccent -> 12.5f * fontScaleFactor()
-                        usePersianPaint -> 18f
-                        displayLabel.length > 2 -> 12f * fontScaleFactor()
-                        else -> 17f * fontScaleFactor()
+                    labelPaint.textSize = if (trackpadOverride) {
+                        fitTextSize(displayLabel, item.rect.width() - 6f * dp, 10.5f * fontScaleFactor())
+                    } else {
+                        item.fittedTextSize
                     }
-                    labelPaint.textSize = fitTextSize(
-                        text = displayLabel,
-                        maxWidth = item.rect.width() - 6f * dp,
-                        preferredSp = baseSp
-                    )
-                    val fm = labelPaint.fontMetrics
-                    val baseline = item.rect.centerY() - (fm.ascent + fm.descent) * 0.5f
+                    val baseline = if (trackpadOverride) {
+                        labelPaint.getFontMetrics(reusableFm)
+                        item.rect.centerY() - (reusableFm.ascent + reusableFm.descent) * 0.5f
+                    } else {
+                        item.rect.centerY() + item.baselineOffset
+                    }
                     canvas.drawText(displayLabel, item.rect.centerX(), baseline, labelPaint)
                 }
             }
@@ -677,10 +775,10 @@ class MoonmarkKeyboardView(
         labelPaint.textSize = fitTextSize(
             text = item.spec.label,
             maxWidth = previewRect.width() - 8f * dp,
-            preferredSp = if (usePersian || item.spec.isEmoji) 23f else 21f * fontScaleFactor()
+            preferredSp = if (item.usePersianPaint || item.spec.isEmoji) 23f else 21f * fontScaleFactor()
         )
-        val fm = labelPaint.fontMetrics
-        val baseline = previewRect.centerY() - (fm.ascent + fm.descent) * 0.5f
+        labelPaint.getFontMetrics(reusableFm)
+        val baseline = previewRect.centerY() - (reusableFm.ascent + reusableFm.descent) * 0.5f
         canvas.drawText(item.spec.label, previewRect.centerX(), baseline, labelPaint)
     }
 
@@ -729,8 +827,8 @@ class MoonmarkKeyboardView(
                 maxWidth = r.width() - 6f * dp,
                 preferredSp = if (isFa) 19f else 17f * fontScaleFactor()
             )
-            val fm = labelPaint.fontMetrics
-            val baseline = r.centerY() - (fm.ascent + fm.descent) * 0.5f
+            labelPaint.getFontMetrics(reusableFm)
+            val baseline = r.centerY() - (reusableFm.ascent + reusableFm.descent) * 0.5f
             canvas.drawText(opt, r.centerX(), baseline, labelPaint)
         }
     }
@@ -750,12 +848,22 @@ class MoonmarkKeyboardView(
                 val y = event.getY(actionIndex)
                 val pointerId = event.getPointerId(actionIndex)
 
-                // Fast two-thumb commit: if another character key is currently held, commit it first!
+                // Fast two-thumb commit: commit held CHAR/ZWNJ, or chord held SHIFT (from OFF) onto a CHAR key
+                val nextHitKey = findKeyAt(x, y)
                 val previous = activeKey
-                if (previous != null && popupKey == null && !isSpaceTrackpad && previous.spec.action == KeyAction.CHAR) {
-                    handler.removeCallbacks(longPressRunnable)
-                    listener.onCharacterCommitted(previous.spec.output)
-                    activeKey = null
+                if (previous != null && popupKey == null && !isSpaceTrackpad) {
+                    if (previous.spec.action == KeyAction.CHAR || previous.spec.action == KeyAction.ZWNJ) {
+                        handler.removeCallbacks(longPressRunnable)
+                        listener.onCharacterCommitted(previous.spec.output)
+                        activeKey = null
+                    } else if (previous.spec.action == KeyAction.SHIFT &&
+                        runtimeState.shiftState == ShiftState.OFF &&
+                        nextHitKey?.spec?.action == KeyAction.CHAR
+                    ) {
+                        handler.removeCallbacks(longPressRunnable)
+                        listener.onActionTriggered(KeyAction.SHIFT)
+                        activeKey = null
+                    }
                 }
 
                 activePointerId = pointerId
@@ -789,6 +897,9 @@ class MoonmarkKeyboardView(
                         }
                         KeyAction.SPACE -> {
                             trackpadLastX = x
+                        }
+                        KeyAction.SWITCH_LANGUAGE -> {
+                            handler.postDelayed(longPressRunnable, 420L)
                         }
                         else -> {
                             if (hitKey.spec.alternates.isNotEmpty()) {
@@ -860,11 +971,15 @@ class MoonmarkKeyboardView(
                     return true
                 }
 
-                // 4. Sliding off a key cancels long-press and tracks finger smoothly
-                if (!current.rect.contains(x, y)) {
+                // 4. Sliding off a CHAR/ZWNJ key cancels long-press and tracks finger smoothly
+                if ((current.spec.action == KeyAction.CHAR || current.spec.action == KeyAction.ZWNJ) &&
+                    !current.rect.contains(x, y)
+                ) {
                     handler.removeCallbacks(longPressRunnable)
                     val hovered = findKeyAt(x, y)
-                    if (hovered != null && hovered !== current && hovered.spec.action == KeyAction.CHAR) {
+                    if (hovered != null && hovered !== current &&
+                        (hovered.spec.action == KeyAction.CHAR || hovered.spec.action == KeyAction.ZWNJ)
+                    ) {
                         activeKey = hovered
                         invalidate()
                     }
@@ -1098,5 +1213,177 @@ class MoonmarkKeyboardView(
         val measured = labelPaint.measureText(text)
         if (measured <= maxWidth || measured <= 0f) return targetPx
         return (targetPx * (maxWidth / measured)).coerceAtLeast(8.5f * dp)
+    }
+
+    // --- TalkBack & Switch Access Virtual Accessibility Tree ---
+
+    override fun dispatchHoverEvent(event: MotionEvent): Boolean {
+        if (accessibilityManager?.isTouchExplorationEnabled == true) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_HOVER_ENTER,
+                MotionEvent.ACTION_HOVER_MOVE -> {
+                    val id = virtualViewIdAt(event.x, event.y)
+                    updateHoveredVirtualId(id)
+                    return true
+                }
+                MotionEvent.ACTION_HOVER_EXIT -> {
+                    updateHoveredVirtualId(View.NO_ID)
+                    return true
+                }
+            }
+        }
+        return super.dispatchHoverEvent(event)
+    }
+
+    private fun virtualViewIdAt(x: Float, y: Float): Int {
+        topBarItems.forEachIndexed { idx, item ->
+            if (item.rect.contains(x, y)) return idx
+        }
+        val offset = topBarItems.size
+        laidOutKeys.forEachIndexed { idx, key ->
+            if (key.rect.contains(x, y)) return offset + idx
+        }
+        return View.NO_ID
+    }
+
+    private fun updateHoveredVirtualId(nextId: Int) {
+        if (nextId == hoveredVirtualId) return
+        val prevId = hoveredVirtualId
+        hoveredVirtualId = nextId
+        if (nextId != View.NO_ID) {
+            sendVirtualAccessibilityEvent(nextId, AccessibilityEvent.TYPE_VIEW_HOVER_ENTER)
+        }
+        if (prevId != View.NO_ID) {
+            sendVirtualAccessibilityEvent(prevId, AccessibilityEvent.TYPE_VIEW_HOVER_EXIT)
+        }
+    }
+
+    private fun sendVirtualAccessibilityEvent(virtualViewId: Int, eventType: Int) {
+        if (accessibilityManager?.isEnabled != true) return
+        val parent = parent ?: return
+        val ev = AccessibilityEvent.obtain(eventType)
+        ev.packageName = context.packageName
+        ev.className = "android.widget.Button"
+        ev.setSource(this, virtualViewId)
+        ev.contentDescription = descriptionForVirtualView(virtualViewId)
+        parent.requestSendAccessibilityEvent(this, ev)
+    }
+
+    private fun descriptionForVirtualView(virtualViewId: Int): String {
+        val topCount = topBarItems.size
+        if (virtualViewId in 0 until topCount) {
+            val item = topBarItems[virtualViewId]
+            return when {
+                item.pixelCategory != null -> "${item.pixelCategory.label} symbols tab"
+                item.action == KeyAction.TOGGLE_PIXEL_PANEL -> "Pixel symbols and emoji"
+                item.action == KeyAction.PASTE_CLIPBOARD -> if (item.isEnabled) "Paste from clipboard" else "Clipboard empty"
+                item.action == KeyAction.CURSOR_LEFT -> "Move cursor left"
+                item.action == KeyAction.CURSOR_RIGHT -> "Move cursor right"
+                item.action == KeyAction.TOGGLE_PERSIAN_DIGITS -> "Toggle Persian digits"
+                item.action == KeyAction.OPEN_SETTINGS -> "Keyboard settings"
+                item.action == KeyAction.SWITCH_PAGE_ALPHA -> "Back to letters"
+                else -> item.label
+            }
+        }
+        val keyIdx = virtualViewId - topCount
+        val key = laidOutKeys.getOrNull(keyIdx) ?: return ""
+        return when (key.spec.action) {
+            KeyAction.SHIFT -> when (runtimeState.shiftState) {
+                ShiftState.OFF -> "Shift"
+                ShiftState.ONCE -> "Shift active"
+                ShiftState.CAPS_LOCK -> "Caps lock active"
+            }
+            KeyAction.BACKSPACE -> "Backspace"
+            KeyAction.SPACE -> "Space"
+            KeyAction.ENTER -> if (key.spec.label == "↵") "Enter" else key.spec.label
+            KeyAction.SWITCH_LANGUAGE -> if (runtimeState.language == KeyboardLanguage.FA) "Switch to English, long press for other keyboards" else "Switch to Persian, long press for other keyboards"
+            KeyAction.ZWNJ -> "Half-space"
+            KeyAction.SWITCH_PAGE_SYMBOLS_1 -> "Numbers and symbols"
+            KeyAction.SWITCH_PAGE_SYMBOLS_2 -> "More symbols"
+            KeyAction.SWITCH_PAGE_ALPHA -> "Letters"
+            else -> key.spec.label
+        }
+    }
+
+    private inner class KeyboardAccessibilityDelegate : AccessibilityDelegateCompat() {
+        private val provider = object : AccessibilityNodeProviderCompat() {
+            override fun createAccessibilityNodeInfo(virtualViewId: Int): AccessibilityNodeInfoCompat? {
+                if (virtualViewId == HOST_VIEW_ID) {
+                    val host = AccessibilityNodeInfoCompat.obtain(this@MoonmarkKeyboardView)
+                    ViewCompat.onInitializeAccessibilityNodeInfo(this@MoonmarkKeyboardView, host)
+                    val total = topBarItems.size + laidOutKeys.size
+                    for (id in 0 until total) {
+                        host.addChild(this@MoonmarkKeyboardView, id)
+                    }
+                    return host
+                }
+                val topCount = topBarItems.size
+                val rect = if (virtualViewId in 0 until topCount) {
+                    topBarItems[virtualViewId].rect
+                } else {
+                    laidOutKeys.getOrNull(virtualViewId - topCount)?.rect ?: return null
+                }
+                val enabled = if (virtualViewId in 0 until topCount) {
+                    topBarItems[virtualViewId].isEnabled
+                } else {
+                    true
+                }
+
+                val info = AccessibilityNodeInfoCompat.obtain()
+                info.setSource(this@MoonmarkKeyboardView, virtualViewId)
+                info.setParent(this@MoonmarkKeyboardView)
+                info.packageName = context.packageName
+                info.className = "android.widget.Button"
+                info.contentDescription = descriptionForVirtualView(virtualViewId)
+                info.isEnabled = enabled
+                info.isClickable = enabled
+                info.isFocusable = true
+                info.isVisibleToUser = true
+                tempBoundsRect.set(
+                    rect.left.roundToInt(),
+                    rect.top.roundToInt(),
+                    rect.right.roundToInt(),
+                    rect.bottom.roundToInt()
+                )
+                @Suppress("DEPRECATION")
+                info.setBoundsInParent(tempBoundsRect)
+                getLocationOnScreen(tempScreenLoc)
+                tempBoundsRect.offset(tempScreenLoc[0], tempScreenLoc[1])
+                info.setBoundsInScreen(tempBoundsRect)
+                if (enabled) {
+                    info.addAction(AccessibilityNodeInfoCompat.ACTION_CLICK)
+                }
+                info.addAction(AccessibilityNodeInfoCompat.ACTION_ACCESSIBILITY_FOCUS)
+                return info
+            }
+
+            override fun performAction(virtualViewId: Int, action: Int, arguments: Bundle?): Boolean {
+                if (virtualViewId == HOST_VIEW_ID) {
+                    return performAccessibilityAction(action, arguments)
+                }
+                if (action == AccessibilityNodeInfoCompat.ACTION_CLICK) {
+                    val topCount = topBarItems.size
+                    if (virtualViewId in 0 until topCount) {
+                        val item = topBarItems[virtualViewId]
+                        if (!item.isEnabled) return false
+                        listener.onKeyFeedback(isAction = false)
+                        item.pixelCategory?.let { listener.onSelectPixelCategory(it) }
+                        item.action?.let { listener.onActionTriggered(it) }
+                        return true
+                    }
+                    val key = laidOutKeys.getOrNull(virtualViewId - topCount) ?: return false
+                    listener.onKeyFeedback(isAction = key.spec.isAccent)
+                    when (key.spec.action) {
+                        KeyAction.BACKSPACE -> listener.onBackspaceTap()
+                        KeyAction.CHAR, KeyAction.ZWNJ -> listener.onCharacterCommitted(key.spec.output)
+                        else -> listener.onActionTriggered(key.spec.action)
+                    }
+                    return true
+                }
+                return false
+            }
+        }
+
+        override fun getAccessibilityNodeProvider(host: View): AccessibilityNodeProviderCompat = provider
     }
 }

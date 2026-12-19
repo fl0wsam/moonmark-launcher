@@ -104,21 +104,33 @@ class IconPackManager(private val appContext: Context) {
 
     private fun parseXmlResource(res: Resources, xmlResId: Int): Map<String, String> {
         val result = LinkedHashMap<String, String>()
-        runCatching {
-            val parser = res.getXml(xmlResId)
+        val parser = runCatching { res.getXml(xmlResId) }.getOrNull() ?: return result
+        try {
             var event = parser.eventType
             while (event != XmlPullParser.END_DOCUMENT) {
                 if (event == XmlPullParser.START_TAG && parser.name == "item") {
                     val comp = parser.getAttributeValue(null, "component")
                     val drawable = parser.getAttributeValue(null, "drawable")
                     if (!comp.isNullOrBlank() && !drawable.isNullOrBlank()) {
-                        val parsed = AppFilterXmlParser.parse("""<item component="$comp" drawable="$drawable" />""")
-                        parsed.forEach { (k, v) -> result.putIfAbsent(k, v) }
+                        val cleaned = comp
+                            .removePrefix("ComponentInfo{")
+                            .removeSuffix("}")
+                            .trim()
+                        if (cleaned.isNotEmpty()) {
+                            result.putIfAbsent(cleaned, drawable.trim())
+                            val pkgOnly = cleaned.substringBefore('/')
+                            if (pkgOnly.isNotEmpty()) {
+                                result.putIfAbsent(pkgOnly, drawable.trim())
+                            }
+                        }
                     }
                 }
                 event = parser.next()
             }
-            parser.close()
+        } catch (_: Exception) {
+            // Return partially parsed mappings gracefully
+        } finally {
+            runCatching { parser.close() }
         }
         return result
     }

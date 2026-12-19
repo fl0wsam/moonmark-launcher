@@ -1,6 +1,7 @@
 package dev.moonmark.launcher.model
 
 import androidx.compose.runtime.Immutable
+import dev.moonmark.launcher.domain.VaultPinSecurity
 import dev.moonmark.launcher.theme.LauncherThemeId
 import dev.moonmark.launcher.theme.PixelFontChoice
 import java.time.LocalDate
@@ -21,13 +22,13 @@ data class LauncherSettings(
     val guardedComponents: Set<String> = emptySet(),
     val hiddenComponents: Set<String> = emptySet(),
     val vaultedComponents: Set<String> = emptySet(),
-    val vaultPin: String = "0000",
+    val vaultPinHash: String = "",
     val folders: List<HomeFolder> = emptyList(),
     val appAliases: Map<String, String> = emptyMap(),
     val showNotificationDots: Boolean = true,
     val hostedAppWidgetId: Int = -1,
     val hostedAppWidgetLabel: String = "",
-    val frictionMode: FrictionMode = FrictionMode.NON_ESSENTIALS,
+    val frictionMode: FrictionMode = FrictionMode.SELECTED_ONLY,
     val frictionCodeLength: Int = 4,
     val frictionCooldownSeconds: Int = 0,
     val intentBudgetEnabled: Boolean = true,
@@ -68,7 +69,7 @@ data class LauncherSettings(
     val worldClockZoneId: String = "America/New_York",
     val worldClockCode: String = "NYC",
     val habits: List<HabitItem> = defaultHabits(),
-    val countdownTitle: String = "SHIP MOONMARK V2",
+    val countdownTitle: String = "EXPLORE MOONMARK",
     val countdownTargetIsoDate: String = LocalDate.now().plusDays(14).toString(),
     val dailyStepGoal: Int = 8000,
     val focusMinutes: Int = 25,
@@ -119,6 +120,9 @@ data class LauncherSettings(
      */
     val maxPinnedEssentials: Int
         get() = if (showWidgetBay) MAX_PINNED_WITH_WIDGETS else MAX_PINNED_NO_WIDGETS
+
+    val hasVaultPin: Boolean
+        get() = VaultPinSecurity.hasConfiguredPin(vaultPinHash)
 
     fun displayLabelFor(app: AppEntry): String =
         appAliases[app.componentKey]?.takeIf { it.isNotBlank() } ?: app.label

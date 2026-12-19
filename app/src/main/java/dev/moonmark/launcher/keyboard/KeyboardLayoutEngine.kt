@@ -239,15 +239,20 @@ object KeyboardLayoutEngine {
                 )
             )
         } else {
-            // Persian shifted layer: ژ, آ, hamza forms, harakat (اعراب), guillemets, Persian punctuation
+            // Persian shifted layer: ژ, آ, hamza forms, harakat (اعراب) with dotted-circle carrier label, guillemets
+            fun harakat(mark: String): KeySpec = KeySpec(
+                label = "\u25CC$mark",
+                output = mark,
+                isPersianScript = true
+            )
             rows += listOf(
-                fa("ً"),
-                fa("ٌ"),
-                fa("ٍ"),
-                fa("َ"),
-                fa("ُ"),
-                fa("ِ"),
-                fa("ّ"),
+                harakat("ً"),
+                harakat("ٌ"),
+                harakat("ٍ"),
+                harakat("َ"),
+                harakat("ُ"),
+                harakat("ِ"),
+                harakat("ّ"),
                 fa("ۀ"),
                 fa("ة"),
                 fa("ء"),
@@ -256,7 +261,7 @@ object KeyboardLayoutEngine {
             )
 
             rows += listOf(
-                fa("ْ"),
+                harakat("ْ"),
                 fa("ـ"),
                 fa("ئ"),
                 fa("أ"),
@@ -482,7 +487,7 @@ object KeyboardLayoutEngine {
     }
 
     private fun buildNumericRows(state: KeyboardRuntimeState): List<List<KeySpec>> {
-        val useFa = state.language == KeyboardLanguage.FA && state.persianDigitsEnabled
+        val useFa = state.language == KeyboardLanguage.FA && state.persianDigitsEnabled && !state.forceAsciiNumeric
         fun d(en: String, fa: String): KeySpec = KeySpec(
             label = if (useFa) fa else en,
             output = if (useFa) fa else en,
@@ -537,10 +542,11 @@ object KeyboardLayoutEngine {
                 isPersianScript = isFa
             ),
             KeySpec(
-                label = "SPACE",
+                label = if (isFa) "فاصله" else "SPACE",
                 output = " ",
                 action = KeyAction.SPACE,
-                weight = 3.8f
+                weight = 3.8f,
+                isPersianScript = isFa
             ),
             KeySpec(
                 label = "⌫",

@@ -161,12 +161,12 @@ class AiQuotaLogicTest {
 
         val settings = LauncherSettings(
             aiServices = customServices,
-            aiQuotaSyncUrl = "http://192.168.1.50:8787/quota.json"
+            aiQuotaSyncUrl = "https://quota.example.com/quota.json"
         )
         val backupJson = LauncherBackupCodec.exportToJson(settings)
         val restored = LauncherBackupCodec.importFromJson(backupJson).getOrThrow()
         assertEquals(customServices, restored.aiServices)
-        assertEquals("http://192.168.1.50:8787/quota.json", restored.aiQuotaSyncUrl)
+        assertEquals("https://quota.example.com/quota.json", restored.aiQuotaSyncUrl)
         assertEquals(4, AiQuotaDefaults.defaultServices().size)
     }
 }

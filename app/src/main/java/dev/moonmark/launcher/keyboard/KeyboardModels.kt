@@ -16,11 +16,11 @@ enum class ShiftState {
     CAPS_LOCK
 }
 
-enum class PixelSymbolCategory(val label: String) {
-    GLYPH("GLYPH"),
-    ARROW("ARROW"),
-    KAOMOJI("MOJI"),
-    EMOJI("EMOJI")
+enum class PixelSymbolCategory(val label: String, val labelFa: String) {
+    GLYPH("GLYPH", "نماد"),
+    ARROW("ARROW", "فلش"),
+    KAOMOJI("MOJI", "شکلک"),
+    EMOJI("EMOJI", "ایموجی")
 }
 
 enum class KeyAction {
@@ -65,6 +65,7 @@ data class KeyboardRuntimeState(
     val showNumberRow: Boolean = true,
     val enterLabel: String = "RET",
     val fieldSupportsAutoCap: Boolean = true,
+    val forceAsciiNumeric: Boolean = false,
     val lastShiftTapMs: Long = 0L,
     val lastSpaceTapMs: Long = 0L
 )

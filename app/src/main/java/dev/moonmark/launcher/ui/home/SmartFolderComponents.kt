@@ -1,5 +1,6 @@
 package dev.moonmark.launcher.ui.home
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -17,13 +18,20 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -41,6 +49,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -49,6 +62,7 @@ import dev.moonmark.launcher.domain.FrictionGateLogic
 import dev.moonmark.launcher.icon.AppIconCache
 import dev.moonmark.launcher.model.AppEntry
 import dev.moonmark.launcher.model.FolderGlyph
+import dev.moonmark.launcher.model.FrictionMode
 import dev.moonmark.launcher.model.HomeFolder
 import dev.moonmark.launcher.model.LauncherSettings
 import dev.moonmark.launcher.service.NotificationDigestSnapshot
@@ -194,6 +208,7 @@ fun EnlargedFolderCard(
     iconCache: AppIconCache?,
     unreadCounts: Map<String, Int>,
     focusLockActive: Boolean,
+    effectiveFrictionMode: FrictionMode? = null,
     onLaunchApp: (AppEntry) -> Unit,
     onLongPressApp: (AppEntry) -> Unit,
     onOpenFolder: () -> Unit,
@@ -265,6 +280,7 @@ fun EnlargedFolderCard(
                     iconCache = iconCache,
                     unreadCounts = unreadCounts,
                     focusLockActive = focusLockActive,
+                    effectiveFrictionMode = effectiveFrictionMode,
                     onClick = onLaunchApp,
                     onLongClick = onLongPressApp,
                     onEmptyClick = onOpenFolder,
@@ -276,6 +292,7 @@ fun EnlargedFolderCard(
                     iconCache = iconCache,
                     unreadCounts = unreadCounts,
                     focusLockActive = focusLockActive,
+                    effectiveFrictionMode = effectiveFrictionMode,
                     onClick = onLaunchApp,
                     onLongClick = onLongPressApp,
                     onEmptyClick = onOpenFolder,
@@ -293,6 +310,7 @@ fun EnlargedFolderCard(
                     iconCache = iconCache,
                     unreadCounts = unreadCounts,
                     focusLockActive = focusLockActive,
+                    effectiveFrictionMode = effectiveFrictionMode,
                     onClick = onLaunchApp,
                     onLongClick = onLongPressApp,
                     onEmptyClick = onOpenFolder,
@@ -308,6 +326,14 @@ fun EnlargedFolderCard(
                         .clip(slotShape)
                         .background(palette.surface)
                         .border(1.dp, palette.border, slotShape)
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = if (remainingCount > 0) {
+                                "Open ${folder.title} folder, $remainingCount more apps"
+                            } else {
+                                "Open ${folder.title} folder"
+                            }
+                        }
                         .clickable {
                             if (settings.hapticsEnabled) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -319,7 +345,7 @@ fun EnlargedFolderCard(
                     Text(
                         text = if (remainingCount > 0) "+$remainingCount" else "::",
                         style = MaterialTheme.typography.labelLarge,
-                        color = if (remainingCount > 0) palette.accent else palette.inkMuted
+                        color = if (remainingCount > 0) palette.accentText else palette.inkMuted
                     )
                 }
             }
@@ -335,6 +361,7 @@ private fun FolderQuickAppCell(
     iconCache: AppIconCache?,
     unreadCounts: Map<String, Int>,
     focusLockActive: Boolean,
+    effectiveFrictionMode: FrictionMode? = null,
     onClick: (AppEntry) -> Unit,
     onLongClick: (AppEntry) -> Unit,
     onEmptyClick: () -> Unit,
@@ -351,6 +378,10 @@ private fun FolderQuickAppCell(
                 .clip(slotShape)
                 .background(palette.surface)
                 .border(1.dp, palette.border, slotShape)
+                .semantics {
+                    role = Role.Button
+                    contentDescription = "Add app to folder"
+                }
                 .clickable(onClick = onEmptyClick),
             contentAlignment = Alignment.Center
         ) {
@@ -363,7 +394,12 @@ private fun FolderQuickAppCell(
         return
     }
 
-    val guarded = FrictionGateLogic.shouldRequireFriction(app.componentKey, settings, focusLockActive)
+    val guarded = FrictionGateLogic.shouldRequireFriction(
+        componentKey = app.componentKey,
+        settings = settings,
+        focusLockActive = focusLockActive,
+        effectiveModeOverride = effectiveFrictionMode
+    )
     val unread = if (settings.showNotificationDots) unreadCounts[app.packageName] ?: 0 else 0
 
     Box(
@@ -484,6 +520,7 @@ fun FolderModalOverlay(
     iconCache: AppIconCache?,
     unreadCounts: Map<String, Int>,
     focusLockActive: Boolean,
+    effectiveFrictionMode: FrictionMode? = null,
     onLaunchApp: (AppEntry) -> Unit,
     onLongPressApp: (AppEntry) -> Unit,
     onUpdateFolder: (HomeFolder) -> Unit,
@@ -496,12 +533,32 @@ fun FolderModalOverlay(
     var editMode by remember(folder.id) { mutableStateOf(folderApps.isEmpty()) }
     var draftTitle by remember(folder.id, folder.title) { mutableStateOf(folder.title) }
     var pickerQuery by remember { mutableStateOf("") }
+    var confirmDelete by remember(folder.id) { mutableStateOf(false) }
+
+    fun commitTitleIfChanged() {
+        val cleaned = draftTitle.trim().uppercase()
+        if (cleaned.isNotBlank() && cleaned != folder.title) {
+            onUpdateFolder(folder.copy(title = cleaned))
+        }
+    }
+
+    fun dismissSaving() {
+        commitTitleIfChanged()
+        onDismiss()
+    }
+
+    BackHandler(enabled = true) {
+        dismissSaving()
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.72f))
-            .clickable(onClick = onDismiss)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+            .clickable(onClick = ::dismissSaving)
             .padding(20.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -527,10 +584,14 @@ fun FolderModalOverlay(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(42.dp)
                             .clip(RoundedCornerShape(palette.iconCornerRadius))
                             .background(palette.surfaceElevated)
                             .border(1.dp, palette.borderStrong, RoundedCornerShape(palette.iconCornerRadius))
+                            .semantics {
+                                role = Role.Button
+                                contentDescription = "Cycle folder icon, current ${folder.glyph.label}"
+                            }
                             .clickable {
                                 val allGlyphs = FolderGlyph.entries
                                 val next = allGlyphs[(allGlyphs.indexOf(folder.glyph) + 1) % allGlyphs.size]
@@ -560,8 +621,9 @@ fun FolderModalOverlay(
                     MonoHardwareKey(
                         label = if (editMode) "DONE" else "EDIT",
                         onClick = {
-                            if (editMode && draftTitle.isNotBlank() && draftTitle.trim().uppercase() != folder.title) {
-                                onUpdateFolder(folder.copy(title = draftTitle.trim().uppercase()))
+                            if (editMode) {
+                                commitTitleIfChanged()
+                                confirmDelete = false
                             }
                             editMode = !editMode
                         },
@@ -571,9 +633,10 @@ fun FolderModalOverlay(
                     )
                     MonoHardwareKey(
                         label = "X",
-                        onClick = onDismiss,
+                        onClick = ::dismissSaving,
                         compact = true,
-                        hapticsEnabled = settings.hapticsEnabled
+                        hapticsEnabled = settings.hapticsEnabled,
+                        contentDescription = "Close folder"
                     )
                 }
             }
@@ -599,6 +662,8 @@ fun FolderModalOverlay(
                             singleLine = true,
                             textStyle = MaterialTheme.typography.bodyMedium.copy(color = palette.ink),
                             cursorBrush = SolidColor(palette.accent),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { commitTitleIfChanged() }),
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -625,11 +690,18 @@ fun FolderModalOverlay(
                             modifier = Modifier.weight(1f)
                         )
                         MonoHardwareKey(
-                            label = "DEL",
-                            onClick = { onDeleteFolder(folder.id) },
+                            label = if (confirmDelete) "CONFIRM?" else "DEL",
+                            onClick = {
+                                if (confirmDelete) {
+                                    onDeleteFolder(folder.id)
+                                } else {
+                                    confirmDelete = true
+                                }
+                            },
                             accent = true,
                             compact = true,
-                            hapticsEnabled = settings.hapticsEnabled
+                            hapticsEnabled = settings.hapticsEnabled,
+                            contentDescription = if (confirmDelete) "Confirm delete folder" else "Delete folder"
                         )
                     }
                 }
@@ -639,13 +711,13 @@ fun FolderModalOverlay(
             PixelDivider()
             Spacer(modifier = Modifier.height(12.dp))
 
-            Column(
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                if (!editMode) {
+            if (!editMode) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     if (folderApps.isEmpty()) {
                         Text(
                             text = "EMPTY FOLDER. TAP EDIT TO ADD APPS.",
@@ -664,9 +736,10 @@ fun FolderModalOverlay(
                             ) {
                                 rowApps.forEach { app ->
                                     val guarded = FrictionGateLogic.shouldRequireFriction(
-                                        app.componentKey,
-                                        settings,
-                                        focusLockActive
+                                        componentKey = app.componentKey,
+                                        settings = settings,
+                                        focusLockActive = focusLockActive,
+                                        effectiveModeOverride = effectiveFrictionMode
                                     )
                                     val unread = if (settings.showNotificationDots) unreadCounts[app.packageName] ?: 0 else 0
                                     Column(
@@ -717,75 +790,83 @@ fun FolderModalOverlay(
                             }
                         }
                     }
-                } else {
-                    // Searchable multi-select app picker for folder membership
-                    val searchShape = RoundedCornerShape(palette.iconCornerRadius)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(searchShape)
-                            .background(palette.surfaceElevated)
-                            .border(1.dp, palette.border, searchShape)
-                            .padding(horizontal = 10.dp, vertical = 8.dp)
-                    ) {
-                        if (pickerQuery.isEmpty()) {
-                            Text(
-                                text = "> FILTER APPS TO ADD / REMOVE...",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.inkMuted
-                            )
-                        }
-                        BasicTextField(
-                            value = pickerQuery,
-                            onValueChange = { pickerQuery = it },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = palette.ink),
-                            cursorBrush = SolidColor(palette.accent),
-                            modifier = Modifier.fillMaxWidth()
+                }
+            } else {
+                // Searchable LazyColumn multi-select app picker (selected apps sorted first)
+                val searchShape = RoundedCornerShape(palette.iconCornerRadius)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(searchShape)
+                        .background(palette.surfaceElevated)
+                        .border(1.dp, palette.border, searchShape)
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    if (pickerQuery.isEmpty()) {
+                        Text(
+                            text = "> FILTER APPS TO ADD / REMOVE...",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.inkMuted
                         )
                     }
+                    BasicTextField(
+                        value = pickerQuery,
+                        onValueChange = { pickerQuery = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = palette.ink),
+                        cursorBrush = SolidColor(palette.accent),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
 
-                    val candidates = remember(allApps, pickerQuery, settings.appAliases) {
-                        val q = pickerQuery.trim().lowercase()
-                        allApps.filter { app ->
-                            q.isEmpty() ||
-                                settings.displayLabelFor(app).lowercase().contains(q) ||
-                                app.normalizedLabel.contains(q)
-                        }
-                    }
+                Spacer(modifier = Modifier.height(8.dp))
 
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        candidates.forEach { app ->
-                            val inside = app.componentKey in folder.componentKeys
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(palette.iconCornerRadius))
-                                    .background(if (inside) palette.surfaceElevated else palette.background)
-                                    .border(
-                                        1.dp,
-                                        if (inside) palette.accent else palette.border,
-                                        RoundedCornerShape(palette.iconCornerRadius)
-                                    )
-                                    .clickable { onToggleAppInFolder(folder.id, app.componentKey) }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = settings.displayLabelFor(app).uppercase(),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = palette.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
+                val memberSet = remember(folder.componentKeys) { folder.componentKeys.toSet() }
+                val candidates = remember(allApps, pickerQuery, settings.appAliases, memberSet) {
+                    val q = pickerQuery.trim().lowercase()
+                    allApps.filter { app ->
+                        q.isEmpty() ||
+                            settings.displayLabelFor(app).lowercase().contains(q) ||
+                            app.normalizedLabel.contains(q)
+                    }.sortedByDescending { it.componentKey in memberSet }
+                }
+
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(candidates, key = { it.componentKey }) { app ->
+                        val inside = app.componentKey in memberSet
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(palette.iconCornerRadius))
+                                .background(if (inside) palette.surfaceElevated else palette.background)
+                                .border(
+                                    1.dp,
+                                    if (inside) palette.accent else palette.border,
+                                    RoundedCornerShape(palette.iconCornerRadius)
                                 )
-                                Text(
-                                    text = if (inside) "[ IN ]" else "[ + ]",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (inside) palette.accent else palette.inkMuted
-                                )
-                            }
+                                .clickable { onToggleAppInFolder(folder.id, app.componentKey) }
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = settings.displayLabelFor(app).uppercase(),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = if (inside) "[ IN ]" else "[ + ]",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (inside) palette.accentText else palette.inkMuted
+                            )
                         }
                     }
                 }
@@ -814,6 +895,8 @@ fun NotificationDigestOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.72f))
+            .statusBarsPadding()
+            .navigationBarsPadding()
             .clickable(onClick = onDismiss)
             .padding(20.dp),
         contentAlignment = Alignment.Center
@@ -915,12 +998,13 @@ fun NotificationDigestOverlay(
                                         style = MaterialTheme.typography.labelLarge,
                                         color = palette.ink,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
                                     Text(
                                         text = "[${summary.count}]",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = palette.accent
+                                        color = palette.accentText
                                     )
                                 }
                                 if (summary.latestTitle.isNotBlank()) {

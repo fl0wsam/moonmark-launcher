@@ -24,7 +24,10 @@ class MediaControlController(private val context: Context) {
             context.contentResolver,
             "enabled_notification_listeners"
         ).orEmpty()
-        return enabled.contains(context.packageName)
+        if (enabled.isBlank()) return false
+        return enabled.split(':').any { flat ->
+            android.content.ComponentName.unflattenFromString(flat)?.packageName == context.packageName
+        }
     }
 
     private fun dispatchMediaKey(keyCode: Int) {

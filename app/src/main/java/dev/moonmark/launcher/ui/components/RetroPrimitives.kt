@@ -24,13 +24,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -57,7 +62,12 @@ import kotlin.math.roundToInt
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -160,7 +170,8 @@ fun MonoHardwareKey(
     accent: Boolean = false,
     enabled: Boolean = true,
     hapticsEnabled: Boolean = true,
-    compact: Boolean = false
+    compact: Boolean = false,
+    contentDescription: String? = null
 ) {
     val palette = LocalLauncherPalette.current
     val haptics = LocalHapticFeedback.current
@@ -184,9 +195,11 @@ fun MonoHardwareKey(
         filled -> palette.ink
         else -> palette.borderStrong
     }
+    val spokenLabel = contentDescription ?: defaultHardwareKeyDescription(label)
 
     Box(
         modifier = modifier
+            .heightIn(min = if (compact) 34.dp else 44.dp)
             .clip(shape)
             .background(bgColor)
             .border(
@@ -194,6 +207,12 @@ fun MonoHardwareKey(
                 color = borderColor,
                 shape = shape
             )
+            .semantics {
+                role = Role.Button
+                if (spokenLabel != null) {
+                    this.contentDescription = spokenLabel
+                }
+            }
             .clickable(enabled = enabled) {
                 if (hapticsEnabled) {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -214,6 +233,22 @@ fun MonoHardwareKey(
             overflow = TextOverflow.Ellipsis
         )
     }
+}
+
+private fun defaultHardwareKeyDescription(label: String): String? = when (label.trim()) {
+    "::" -> "Settings"
+    "CFG" -> "Settings"
+    "ORD" -> "Reorder essentials"
+    "+FLD" -> "Create folder"
+    "^" -> "Move up"
+    "v" -> "Move down"
+    "|<" -> "Previous track"
+    ">|" -> "Next track"
+    "X" -> "Close"
+    "DEL" -> "Delete"
+    "ESC" -> "Cancel"
+    "CLR" -> "Clear"
+    else -> null
 }
 
 @Composable
@@ -412,8 +447,19 @@ fun PixelAppIcon(
         }
     }
 
+    val iconDescription = buildString {
+        append(app.label)
+        if (app.isWorkProfile) append(", work profile")
+        if (unreadCount > 0) append(", $unreadCount unread")
+        if (showGuardedDot) append(", guarded")
+    }
+
     Box(
-        modifier = modifier.size(size),
+        modifier = modifier
+            .size(size)
+            .semantics(mergeDescendants = true) {
+                contentDescription = iconDescription
+            },
         contentAlignment = Alignment.Center
     ) {
         Box(
@@ -541,6 +587,7 @@ fun AppContextMenuDialog(
     isGuarded: Boolean,
     folders: List<HomeFolder>,
     shortcuts: List<AppShortcutItem> = emptyList(),
+    hapticsEnabled: Boolean = true,
     onLaunchShortcut: (AppShortcutItem) -> Unit = {},
     onTogglePin: () -> Unit,
     onMovePinned: (Int) -> Unit,
@@ -567,6 +614,9 @@ fun AppContextMenuDialog(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.72f))
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
             .clickable(onClick = onDismiss)
             .padding(24.dp),
         contentAlignment = Alignment.Center
@@ -625,6 +675,7 @@ fun AppContextMenuDialog(
                             label = ">> ${sc.label.uppercase()}",
                             onClick = { onLaunchShortcut(sc) },
                             compact = true,
+                            hapticsEnabled = hapticsEnabled,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -635,7 +686,8 @@ fun AppContextMenuDialog(
                     label = if (isPinned) "[ - ] REMOVE FROM ESSENTIALS" else "[ + ] PIN TO ESSENTIALS",
                     onClick = onTogglePin,
                     modifier = Modifier.fillMaxWidth(),
-                    filled = !isPinned
+                    filled = !isPinned,
+                    hapticsEnabled = hapticsEnabled
                 )
 
                 if (isPinned) {
@@ -647,13 +699,15 @@ fun AppContextMenuDialog(
                             label = "< MOVE EARLIER",
                             onClick = { onMovePinned(-1) },
                             modifier = Modifier.weight(1f),
-                            compact = true
+                            compact = true,
+                            hapticsEnabled = hapticsEnabled
                         )
                         MonoHardwareKey(
                             label = "MOVE LATER >",
                             onClick = { onMovePinned(1) },
                             modifier = Modifier.weight(1f),
-                            compact = true
+                            compact = true,
+                            hapticsEnabled = hapticsEnabled
                         )
                     }
                 }
@@ -667,6 +721,7 @@ fun AppContextMenuDialog(
                         onClick = { showRename = !showRename },
                         filled = showRename,
                         compact = true,
+                        hapticsEnabled = hapticsEnabled,
                         modifier = Modifier.weight(1f)
                     )
                     MonoHardwareKey(
@@ -674,6 +729,7 @@ fun AppContextMenuDialog(
                         onClick = { showGlyphPicker = !showGlyphPicker },
                         filled = showGlyphPicker || currentCustomGlyph.isNotBlank(),
                         compact = true,
+                        hapticsEnabled = hapticsEnabled,
                         modifier = Modifier.weight(1f)
                     )
                     MonoHardwareKey(
@@ -681,6 +737,7 @@ fun AppContextMenuDialog(
                         onClick = { showFolders = !showFolders },
                         filled = showFolders,
                         compact = true,
+                        hapticsEnabled = hapticsEnabled,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -712,7 +769,8 @@ fun AppContextMenuDialog(
                                         onSetCustomGlyph("")
                                         showGlyphPicker = false
                                     },
-                                    compact = true
+                                    compact = true,
+                                    hapticsEnabled = hapticsEnabled
                                 )
                             }
                         }
@@ -777,6 +835,14 @@ fun AppContextMenuDialog(
                                 singleLine = true,
                                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = palette.ink),
                                 cursorBrush = SolidColor(palette.accent),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                keyboardActions = KeyboardActions(
+                                    onDone = {
+                                        val clean = aliasDraft.trim()
+                                        onSetAlias(if (clean.equals(app.label, ignoreCase = true)) "" else clean)
+                                        showRename = false
+                                    }
+                                ),
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -788,7 +854,8 @@ fun AppContextMenuDialog(
                                 showRename = false
                             },
                             accent = true,
-                            compact = true
+                            compact = true,
+                            hapticsEnabled = hapticsEnabled
                         )
                         if (currentAlias.isNotBlank()) {
                             MonoHardwareKey(
@@ -797,7 +864,8 @@ fun AppContextMenuDialog(
                                     onSetAlias("")
                                     showRename = false
                                 },
-                                compact = true
+                                compact = true,
+                                hapticsEnabled = hapticsEnabled
                             )
                         }
                     }
@@ -812,6 +880,7 @@ fun AppContextMenuDialog(
                                 onClick = { onToggleFolderMembership(folder.id) },
                                 accent = inside,
                                 compact = true,
+                                hapticsEnabled = hapticsEnabled,
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -820,6 +889,7 @@ fun AppContextMenuDialog(
                             onClick = onCreateFolderWithApp,
                             filled = true,
                             compact = true,
+                            hapticsEnabled = hapticsEnabled,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -829,17 +899,20 @@ fun AppContextMenuDialog(
                     label = if (isGuarded) "[ X ] REMOVE FRICTION GUARD" else "[ # ] REQUIRE FRICTION CODE",
                     onClick = onToggleGuard,
                     modifier = Modifier.fillMaxWidth(),
-                    accent = isGuarded
+                    accent = isGuarded,
+                    hapticsEnabled = hapticsEnabled
                 )
                 MonoHardwareKey(
                     label = "[ / ] HIDE FROM A-Z LIST",
                     onClick = onHide,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    hapticsEnabled = hapticsEnabled
                 )
                 MonoHardwareKey(
                     label = "[ * ] LOCK IN PRIVATE VAULT",
                     onClick = onLockInVault,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    hapticsEnabled = hapticsEnabled
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -849,14 +922,16 @@ fun AppContextMenuDialog(
                         label = "APP INFO",
                         onClick = onAppInfo,
                         modifier = Modifier.weight(1f),
-                        compact = true
+                        compact = true,
+                        hapticsEnabled = hapticsEnabled
                     )
                     if (!app.isSystemApp) {
                         MonoHardwareKey(
                             label = "UNINSTALL",
                             onClick = onUninstall,
                             modifier = Modifier.weight(1f),
-                            compact = true
+                            compact = true,
+                            hapticsEnabled = hapticsEnabled
                         )
                     }
                 }
@@ -867,7 +942,8 @@ fun AppContextMenuDialog(
                 label = "CLOSE",
                 onClick = onDismiss,
                 modifier = Modifier.fillMaxWidth(),
-                compact = true
+                compact = true,
+                hapticsEnabled = hapticsEnabled
             )
         }
     }

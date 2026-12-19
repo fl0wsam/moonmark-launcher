@@ -6,14 +6,17 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.service.wallpaper.WallpaperService
 import android.view.MotionEvent
 import android.view.SurfaceHolder
+import androidx.core.content.ContextCompat
 import dev.moonmark.launcher.data.SettingsRepository
 import dev.moonmark.launcher.domain.DeviceProfileLogic
 import dev.moonmark.launcher.domain.FocusScheduleLogic
 import dev.moonmark.launcher.model.LauncherSettings
+import dev.moonmark.launcher.theme.PixelFontChoice
 import dev.moonmark.launcher.theme.PixelTypefaceCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -63,11 +66,22 @@ class MoonmarkWallpaperService : WallpaperService() {
             }
         }
 
+        private val powerManager by lazy {
+            applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        }
+        private var cachedTypefaceFont = PixelFontChoice.DOTO
+        private var cachedTypeface: android.graphics.Typeface? = null
+        private var lastOffsetDrawMs: Long = 0L
+        private val rippleSnapshot = ArrayList<TouchRipple>(4)
+
         override fun onCreate(surfaceHolder: SurfaceHolder) {
             super.onCreate(surfaceHolder)
             setTouchEventsEnabled(true)
             setOffsetNotificationsEnabled(true)
+        }
 
+        private fun startSettingsObserver() {
+            if (settingsJob?.isActive == true) return
             settingsJob = scope.launch {
                 settingsRepo.settingsFlow.collectLatest { settings ->
                     latestSettings = settings
@@ -81,6 +95,11 @@ class MoonmarkWallpaperService : WallpaperService() {
             }
         }
 
+        private fun stopSettingsObserver() {
+            settingsJob?.cancel()
+            settingsJob = null
+        }
+
         override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
             super.onSurfaceChanged(holder, format, width, height)
             surfaceWidth = width
@@ -90,10 +109,21 @@ class MoonmarkWallpaperService : WallpaperService() {
             }
         }
 
+        override fun onSurfaceDestroyed(holder: SurfaceHolder) {
+            visible = false
+            surfaceWidth = 0
+            surfaceHeight = 0
+            handler.removeCallbacks(frameRunnable)
+            unregisterTimeTickIfNeeded()
+            stopSettingsObserver()
+            super.onSurfaceDestroyed(holder)
+        }
+
         override fun onVisibilityChanged(visible: Boolean) {
             super.onVisibilityChanged(visible)
             this.visible = visible
             if (visible) {
+                startSettingsObserver()
                 registerTimeTickIfNeeded()
                 refreshConfigFromSettings(latestSettings)
                 handler.removeCallbacks(frameRunnable)
@@ -101,6 +131,7 @@ class MoonmarkWallpaperService : WallpaperService() {
                 scheduleNextFrame()
             } else {
                 unregisterTimeTickIfNeeded()
+                stopSettingsObserver()
                 handler.removeCallbacks(frameRunnable)
             }
         }
@@ -115,7 +146,9 @@ class MoonmarkWallpaperService : WallpaperService() {
         ) {
             super.onOffsetsChanged(xOffset, yOffset, xOffsetStep, yOffsetStep, xPixelOffset, yPixelOffset)
             parallaxOffset = xOffset.coerceIn(0f, 1f)
-            if (visible && currentConfig.interactiveRipples) {
+            val nowMs = SystemClock.uptimeMillis()
+            if (visible && currentConfig.interactiveRipples && (nowMs - lastOffsetDrawMs) >= 33L) {
+                lastOffsetDrawMs = nowMs
                 drawFrame()
             }
         }
@@ -184,15 +217,19 @@ class MoonmarkWallpaperService : WallpaperService() {
             val nowSec = currentTimeSec()
             pruneExpiredRipples(nowSec)
 
-            var canvas = try {
-                holder.lockCanvas()
-            } catch (_: Throwable) {
-                null
-            } ?: return
+            val canvas = runCatching { holder.lockHardwareCanvas() }.getOrNull()
+                ?: runCatching { holder.lockCanvas() }.getOrNull()
+                ?: return
 
             try {
                 val density = resources.displayMetrics.density
-                val typeface = PixelTypefaceCache.get(applicationContext, currentConfig.displayFont)
+                val typeface = cachedTypeface?.takeIf { cachedTypefaceFont == currentConfig.displayFont }
+                    ?: PixelTypefaceCache.get(applicationContext, currentConfig.displayFont).also {
+                        cachedTypefaceFont = currentConfig.displayFont
+                        cachedTypeface = it
+                    }
+                rippleSnapshot.clear()
+                rippleSnapshot.addAll(ripples)
                 renderer.draw(
                     canvas = canvas,
                     width = surfaceWidth,
@@ -201,7 +238,7 @@ class MoonmarkWallpaperService : WallpaperService() {
                     config = currentConfig,
                     timeSec = nowSec,
                     parallaxOffset = parallaxOffset,
-                    ripples = ripples.toList(),
+                    ripples = rippleSnapshot,
                     typeface = typeface,
                     allowFrameMarks = currentConfig.showFrameMarks
                 )
@@ -212,9 +249,10 @@ class MoonmarkWallpaperService : WallpaperService() {
 
         private fun scheduleNextFrame() {
             if (!visible) return
+            val powerSave = powerManager?.isPowerSaveMode == true
             val interval = WallpaperMath.recommendedFrameIntervalMs(
                 style = currentConfig.style,
-                liteMode = currentConfig.liteMode,
+                liteMode = currentConfig.liteMode || powerSave,
                 hasActiveRipples = ripples.isNotEmpty()
             )
             if (interval > 0L) {
@@ -225,7 +263,12 @@ class MoonmarkWallpaperService : WallpaperService() {
         private fun registerTimeTickIfNeeded() {
             if (timeTickRegistered) return
             runCatching {
-                registerReceiver(timeTickReceiver, IntentFilter(Intent.ACTION_TIME_TICK))
+                ContextCompat.registerReceiver(
+                    this@MoonmarkWallpaperService,
+                    timeTickReceiver,
+                    IntentFilter(Intent.ACTION_TIME_TICK),
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
                 timeTickRegistered = true
             }
         }

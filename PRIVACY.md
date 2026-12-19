@@ -1,0 +1,35 @@
+# Moonmark Launcher — Privacy Policy
+
+**Moonmark Launcher** is an offline-first, open-source Android home launcher, live wallpaper engine, and bilingual (English/Persian) system keyboard. It contains **zero analytics, zero ad SDKs, zero tracking, and zero developer servers**.
+
+## Data Stored on Your Device
+
+All launcher configuration (theme, widgets, folders, habits, checklist items, shortcuts, keyboard preferences, and salted PBKDF2-HMAC-SHA256 Private Vault PIN hashes) is stored locally in Jetpack DataStore inside the app's private storage directory. DataStore files are explicitly excluded from Android cloud backup and device-to-device transfer (`backup_rules.xml` and `data_extraction_rules.xml`).
+
+## Optional Network Requests
+
+Moonmark makes outbound **HTTPS-only** requests strictly when you use two opt-in widget features:
+
+1. **Weather Widget (`INTERNET`):** Queries [Open-Meteo](https://open-meteo.com/) for forecast and city-search results using only the city/coordinates you select. No device identifiers or GPS coordinates are collected.
+2. **AI Quota Sync (optional user URL):** Only fetches a JSON document if you manually configure a custom `https://` sync URL inside the AI Quota widget.
+
+## Android Permissions & Local-Only Use
+
+| Permission / Service | Why It Is Requested | Leaves Device? |
+|---|---|---|
+| `QUERY_ALL_PACKAGES` | Required by Android home launchers to list, search, categorize, and launch installed apps (including Work Profile apps). | Never |
+| `REQUEST_DELETE_PACKAGES` | Lets you uninstall apps from the long-press context menu. | Never |
+| `BIND_NOTIFICATION_LISTENER_SERVICE` (opt-in) | Powers unread notification dots, the Quiet Notification Digest, and Media Deck playback controls locally on-device. Vaulted apps and `VISIBILITY_SECRET` notifications are filtered out. | Never |
+| `BIND_ACCESSIBILITY_SERVICE` (opt-in) | Used solely for double-tap Lock Screen (`GLOBAL_ACTION_LOCK_SCREEN`) and Notification Shade expansion (`GLOBAL_ACTION_NOTIFICATIONS`). `canRetrieveWindowContent` is `false` — screen contents are never read. | Never |
+| `PACKAGE_USAGE_STATS` (opt-in) | Computes local daily screen time and optional AI app rolling-window estimates via Android's `UsageEvents` API. | Never |
+| `READ_CALENDAR` (opt-in) | Displays your next 3 upcoming calendar events in the Agenda & Countdown widget. | Never |
+| `READ_CONTACTS` (opt-in) | Matches contacts directly inside Spotlight search for quick dial/SMS actions. | Never |
+| `ACTIVITY_RECOGNITION` (opt-in) | Reads the hardware step counter sensor for the Pedometer widget and Lunar Dial step arc. | Never |
+| `POST_NOTIFICATIONS` (opt-in) | Delivers local Mindful Nudge reminders when an intentional app-budget timer ends. | Never |
+| `USE_BIOMETRIC` | Unlocks the Private Vault via Android's system `BiometricPrompt` / device lock screen. | Never |
+| `SET_WALLPAPER` / `BIND_WALLPAPER` | Renders the procedural live wallpaper and exports static wallpapers locally. | Never |
+| `BIND_INPUT_METHOD` | Provides the offline bilingual EN/FA Moonmark Keyboard. Keystrokes are never logged, uploaded, or persisted; sensitive clipboard entries (`EXTRA_IS_SENSITIVE`) and password fields are excluded from clipboard paste hints. | Never |
+
+## Contact
+
+Questions or security reports can be filed via GitHub Issues at https://github.com/fl0wsam/moonmark-launcher.

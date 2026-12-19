@@ -1,6 +1,5 @@
 package dev.moonmark.launcher.wallpaper
 
-import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
@@ -14,7 +13,6 @@ import dev.moonmark.launcher.theme.OrbitalStripeColors
 import dev.moonmark.launcher.theme.LauncherPalette
 import dev.moonmark.launcher.theme.LauncherThemeId
 import dev.moonmark.launcher.theme.PixelFontChoice
-import dev.moonmark.launcher.theme.PixelTypefaceCache
 import dev.moonmark.launcher.theme.paletteFor
 import kotlin.math.PI
 import kotlin.math.abs
@@ -58,6 +56,24 @@ class MoonmarkWallpaperRenderer {
         textAlign = Paint.Align.CENTER
     }
     private val arcRect = RectF()
+    private val matrixGlyphs = charArrayOf('0', '1', ':', '.', '+', '/', '-', '=', '7', '9', 'A', 'F')
+    private var cachedPaletteTheme: LauncherThemeId? = null
+    private var cachedPaletteContrast: DisplayContrastPreset? = null
+    private var cachedPalette: LauncherPalette? = null
+    private var cachedFooterKey: String = ""
+    private var cachedFooterLabel: String = ""
+
+    private fun resolvePalette(config: WallpaperRenderConfig): LauncherPalette {
+        val existing = cachedPalette
+        if (existing != null && cachedPaletteTheme == config.themeId && cachedPaletteContrast == config.contrast) {
+            return existing
+        }
+        return paletteFor(config.themeId, config.contrast).also {
+            cachedPaletteTheme = config.themeId
+            cachedPaletteContrast = config.contrast
+            cachedPalette = it
+        }
+    }
 
     fun draw(
         canvas: Canvas,
@@ -73,7 +89,7 @@ class MoonmarkWallpaperRenderer {
     ) {
         if (width <= 0 || height <= 0) return
 
-        val palette = paletteFor(config.themeId, config.contrast)
+        val palette = resolvePalette(config)
         val w = width.toFloat()
         val h = height.toFloat()
         val dp = density.coerceAtLeast(1f)
@@ -89,7 +105,7 @@ class MoonmarkWallpaperRenderer {
             WallpaperStyle.PIXEL_HORIZON -> drawPixelHorizonStyle(canvas, w, h, dp, palette, config, timeSec, parallaxPx)
             WallpaperStyle.MATRIX_RAIN -> drawMatrixRainStyle(canvas, w, h, dp, palette, config, timeSec, parallaxPx, typeface)
             WallpaperStyle.TERMINAL_GRID -> drawTerminalGridStyle(canvas, w, h, dp, palette, config, timeSec, parallaxPx, typeface)
-            WallpaperStyle.LUNAR_ORBIT -> drawLunarOrbitStyle(canvas, w, h, dp, palette, config, timeSec, parallaxPx, typeface)
+            WallpaperStyle.LUNAR_ORBIT -> drawLunarOrbitStyle(canvas, w, h, dp, palette, config, timeSec, parallaxPx, typeface, allowFrameMarks)
         }
 
         // 3. Interactive touch ripples (quantized dot rings in theme accent)
@@ -386,7 +402,7 @@ class MoonmarkWallpaperRenderer {
 
         textPaint.typeface = typeface
         textPaint.textSize = (11.5f * dp).coerceAtLeast(11f)
-        val glyphs = charArrayOf('0', '1', ':', '.', '+', '/', '-', '=', '7', '9', 'A', 'F')
+        val glyphs = matrixGlyphs
         val inkArgb = palette.ink.toArgb()
         val mutedArgb = palette.inkMuted.toArgb()
         val accentArgb = palette.accent.toArgb()
@@ -413,7 +429,7 @@ class MoonmarkWallpaperRenderer {
                     step == 0 -> withAlpha(inkArgb, 0.84f)
                     else -> withAlpha(mutedArgb, (fade * fade * 0.62f).coerceIn(0.05f, 0.62f))
                 }
-                canvas.drawText(glyphs[glyphIndex].toString(), x, y, textPaint)
+                canvas.drawText(glyphs, glyphIndex, 1, x, y, textPaint)
             }
         }
     }
@@ -536,7 +552,8 @@ class MoonmarkWallpaperRenderer {
         config: WallpaperRenderConfig,
         timeSec: Float,
         parallaxPx: Float,
-        typeface: Typeface
+        typeface: Typeface,
+        allowFrameMarks: Boolean
     ) {
         val inkArgb = palette.ink.toArgb()
         val mutedArgb = palette.inkMuted.toArgb()
@@ -567,11 +584,12 @@ class MoonmarkWallpaperRenderer {
 
         // 2. Large Lunar Orbital Chart (below lockscreen clock zone in portrait)
         val minDim = min(w, h)
+        val isCompactPreview = (h / dp) < 280f
         val cx = w * 0.5f + parallaxPx * 0.45f
         val cy = if (h > w) h * 0.56f else h * 0.50f
-        val outerR = minDim * 0.36f
-        val midR = minDim * 0.24f
-        val innerR = minDim * 0.12f
+        val outerR = minDim * (if (isCompactPreview) 0.28f else 0.36f)
+        val midR = minDim * (if (isCompactPreview) 0.18f else 0.24f)
+        val innerR = minDim * (if (isCompactPreview) 0.09f else 0.12f)
 
         // Aerospace crosshair axes
         strokePaint.strokeWidth = 0.9f * dp
@@ -658,7 +676,8 @@ class MoonmarkWallpaperRenderer {
         // 4-color orbital telemetry stripe accent below the orbital chart
         val stripeW = minDim * 0.34f
         val stripeY = cy + outerR + 24f * dp
-        if (stripeY < h - 52f * dp) {
+        val bottomClearance = if (allowFrameMarks) 86f * dp else 52f * dp
+        if (stripeY < h - bottomClearance) {
             val bandW = stripeW / 4f
             val stripeLeft = cx - stripeW * 0.5f
             val stripeH = 3.2f * dp
@@ -672,11 +691,13 @@ class MoonmarkWallpaperRenderer {
                     fillPaint
                 )
             }
-            textPaint.typeface = typeface
-            textPaint.textAlign = Paint.Align.CENTER
-            textPaint.textSize = 9f * dp
-            textPaint.color = withAlpha(mutedArgb, 0.75f)
-            canvas.drawText("MOONMARK // LUNAR ORBITAL", cx, stripeY + 15f * dp, textPaint)
+            if (allowFrameMarks && (h / dp) >= 320f) {
+                textPaint.typeface = typeface
+                textPaint.textAlign = Paint.Align.CENTER
+                textPaint.textSize = 9f * dp
+                textPaint.color = withAlpha(mutedArgb, 0.75f)
+                canvas.drawText("MOONMARK // LUNAR ORBITAL", cx, stripeY + 15f * dp, textPaint)
+            }
         }
     }
 
@@ -751,9 +772,12 @@ class MoonmarkWallpaperRenderer {
         config: WallpaperRenderConfig,
         typeface: Typeface
     ) {
+        val heightDp = h / dp
+        val isCompactPreview = heightDp < 280f
         val marginX = 20f * dp
-        val marginTop = 44f * dp
-        val marginBottom = 34f * dp
+        val marginTop = if (isCompactPreview) 36f * dp else 48f * dp
+        // Keep registration marks & footer clear of gesture/3-button nav bar and live picker controls
+        val marginBottom = if (isCompactPreview) 14f * dp else 64f * dp
         val arm = 10f * dp
 
         strokePaint.strokeWidth = 1.4f * dp
@@ -772,13 +796,19 @@ class MoonmarkWallpaperRenderer {
         canvas.drawLine(w - marginX, h - marginBottom, w - marginX - arm, h - marginBottom, strokePaint)
         canvas.drawLine(w - marginX, h - marginBottom, w - marginX, h - marginBottom - arm, strokePaint)
 
-        // Subtle footer tag
-        textPaint.typeface = typeface
-        textPaint.textAlign = Paint.Align.CENTER
-        textPaint.textSize = (9.5f * dp).coerceIn(9f, 18f * dp)
-        textPaint.color = withAlpha(palette.inkMuted.toArgb(), 0.72f)
-        val label = "MOONMARK // ${config.themeId.shortCode} // ${config.style.shortCode}"
-        canvas.drawText(label, w * 0.5f, h - marginBottom + 3f * dp, textPaint)
+        // Subtle footer tag (hidden inside short preview cards to avoid colliding with orbital rings)
+        if (!isCompactPreview) {
+            val footerKey = "${config.themeId.shortCode}|${config.style.shortCode}"
+            if (footerKey != cachedFooterKey) {
+                cachedFooterKey = footerKey
+                cachedFooterLabel = "MOONMARK // ${config.themeId.shortCode} // ${config.style.shortCode}"
+            }
+            textPaint.typeface = typeface
+            textPaint.textAlign = Paint.Align.CENTER
+            textPaint.textSize = (9.5f * dp).coerceIn(9f, 18f * dp)
+            textPaint.color = withAlpha(palette.inkMuted.toArgb(), 0.72f)
+            canvas.drawText(cachedFooterLabel, w * 0.5f, h - marginBottom + 3f * dp, textPaint)
+        }
     }
 
     private fun drawDot(canvas: Canvas, cx: Float, cy: Float, radius: Float, square: Boolean) {
@@ -799,10 +829,5 @@ class MoonmarkWallpaperRenderer {
     private fun withAlpha(argb: Int, alpha: Float): Int {
         val a = (alpha.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
         return (a shl 24) or (argb and 0x00FFFFFF)
-    }
-
-    companion object {
-        fun resolveTypeface(context: Context, font: PixelFontChoice): Typeface =
-            PixelTypefaceCache.get(context, font, bold = false)
     }
 }

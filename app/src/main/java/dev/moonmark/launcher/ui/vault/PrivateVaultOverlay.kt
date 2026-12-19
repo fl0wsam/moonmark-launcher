@@ -1,28 +1,34 @@
 package dev.moonmark.launcher.ui.vault
 
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,7 +37,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -47,6 +58,7 @@ import dev.moonmark.launcher.ui.components.MonoHardwareKey
 import dev.moonmark.launcher.ui.components.PixelAppIcon
 import dev.moonmark.launcher.ui.components.PixelDivider
 import dev.moonmark.launcher.ui.home.FolderGlyphArt
+import kotlinx.coroutines.delay
 
 enum class VaultUiMode {
     CLOSED,
@@ -61,9 +73,13 @@ fun PrivateVaultOverlay(
     allApps: List<AppEntry>,
     settings: LauncherSettings,
     iconCache: AppIconCache?,
+    failedAttempts: Int,
+    lockoutUntilElapsedMs: Long,
+    isVerifyingPin: Boolean,
     onPlayKeySound: () -> Unit,
-    onPinVerified: () -> Unit,
-    onPinMismatch: () -> Unit,
+    onSubmitPin: (String) -> Unit,
+    onSetupPin: (String) -> Unit,
+    onSetupMismatch: () -> Unit,
     onUpdateVaultPin: (String) -> Unit,
     onLaunchVaultApp: (AppEntry) -> Unit,
     onToggleVaultApp: (AppEntry, Boolean) -> Unit,
@@ -76,7 +92,7 @@ fun PrivateVaultOverlay(
         modifier = modifier
             .fillMaxSize()
             .background(palette.background)
-            .clickable(enabled = false) {},
+            .pointerInput(Unit) { detectTapGestures {} },
         contentAlignment = Alignment.Center
     ) {
         DotMatrixBackdrop(
@@ -86,11 +102,15 @@ fun PrivateVaultOverlay(
 
         when (mode) {
             VaultUiMode.PIN_CHALLENGE -> VaultPinPad(
-                expectedPin = settings.vaultPin,
+                isSetupMode = !settings.hasVaultPin,
+                failedAttempts = failedAttempts,
+                lockoutUntilElapsedMs = lockoutUntilElapsedMs,
+                isVerifying = isVerifyingPin,
                 hapticsEnabled = settings.hapticsEnabled,
                 onPlayKeySound = onPlayKeySound,
-                onVerified = onPinVerified,
-                onMismatch = onPinMismatch,
+                onSubmitPin = onSubmitPin,
+                onSetupPin = onSetupPin,
+                onSetupMismatch = onSetupMismatch,
                 onClose = onClose
             )
 
@@ -100,6 +120,7 @@ fun PrivateVaultOverlay(
                 settings = settings,
                 iconCache = iconCache,
                 onPlayKeySound = onPlayKeySound,
+                onSetupMismatch = onSetupMismatch,
                 onUpdateVaultPin = onUpdateVaultPin,
                 onLaunchVaultApp = onLaunchVaultApp,
                 onToggleVaultApp = onToggleVaultApp,
@@ -113,25 +134,50 @@ fun PrivateVaultOverlay(
 
 @Composable
 private fun VaultPinPad(
-    expectedPin: String,
+    isSetupMode: Boolean,
+    failedAttempts: Int,
+    lockoutUntilElapsedMs: Long,
+    isVerifying: Boolean,
     hapticsEnabled: Boolean,
     onPlayKeySound: () -> Unit,
-    onVerified: () -> Unit,
-    onMismatch: () -> Unit,
+    onSubmitPin: (String) -> Unit,
+    onSetupPin: (String) -> Unit,
+    onSetupMismatch: () -> Unit,
     onClose: () -> Unit
 ) {
     val palette = LocalLauncherPalette.current
     val fonts = LocalLauncherFonts.current
     val haptics = LocalHapticFeedback.current
-    var entered by remember { mutableStateOf("") }
-    var wrongAttempts by remember { mutableStateOf(0) }
+    var entered by remember(isSetupMode) { mutableStateOf("") }
+    var firstDraft by remember(isSetupMode) { mutableStateOf<String?>(null) }
+    var setupError by remember(isSetupMode) { mutableStateOf(false) }
+    var isSavingSetup by remember(isSetupMode) { mutableStateOf(false) }
+    var nowElapsedMs by remember { mutableStateOf(SystemClock.elapsedRealtime()) }
+
+    val lockoutRemainingSec = ((lockoutUntilElapsedMs - nowElapsedMs).coerceAtLeast(0L) + 999L) / 1000L
+    val isLockedOut = !isSetupMode && lockoutRemainingSec > 0L
+    val keypadDisabled = isLockedOut || isVerifying || isSavingSetup
+
+    LaunchedEffect(lockoutUntilElapsedMs) {
+        while (SystemClock.elapsedRealtime() < lockoutUntilElapsedMs) {
+            nowElapsedMs = SystemClock.elapsedRealtime()
+            delay(500L)
+        }
+        nowElapsedMs = SystemClock.elapsedRealtime()
+    }
+
+    LaunchedEffect(failedAttempts) {
+        if (!isSetupMode && failedAttempts > 0) {
+            entered = ""
+            nowElapsedMs = SystemClock.elapsedRealtime()
+        }
+    }
 
     Column(
         modifier = Modifier
             .widthIn(max = 520.dp)
             .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
             .padding(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
@@ -146,7 +192,7 @@ private fun VaultPinPad(
             ) {
                 FolderGlyphArt(glyph = FolderGlyph.LOCK, size = 20.dp)
                 Text(
-                    text = "PRIVATE VAULT // PIN",
+                    text = if (isSetupMode) "PRIVATE VAULT // SETUP" else "PRIVATE VAULT // PIN",
                     style = MaterialTheme.typography.titleMedium,
                     color = palette.ink
                 )
@@ -164,23 +210,21 @@ private fun VaultPinPad(
             emphasized = true,
             contentPadding = PaddingValues(18.dp)
         ) {
+            val promptLabel = when {
+                isSavingSetup -> "SECURING PASSCODE..."
+                isVerifying -> "VERIFYING PASSCODE..."
+                isSetupMode && firstDraft == null -> "CREATE A 4-DIGIT VAULT PASSCODE"
+                isSetupMode -> "CONFIRM YOUR 4-DIGIT PASSCODE"
+                isLockedOut -> "TOO MANY ATTEMPTS // WAIT ${lockoutRemainingSec}S"
+                else -> "ENTER 4-DIGIT VAULT PASSCODE"
+            }
             Text(
-                text = "ENTER 4-DIGIT VAULT PASSCODE",
+                text = promptLabel,
                 style = MaterialTheme.typography.labelMedium,
-                color = palette.inkMuted,
+                color = if (isLockedOut) palette.accentText else palette.inkMuted,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth()
             )
-            if (expectedPin == "0000") {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "DEFAULT PIN: 0000 (CHANGEABLE INSIDE VAULT)",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.accent,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
             Spacer(modifier = Modifier.height(14.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -197,13 +241,13 @@ private fun VaultPinPad(
                             .background(if (filled) palette.ink else palette.surfaceElevated)
                             .border(
                                 1.5.dp,
-                                if (i == entered.length) palette.accent else palette.borderStrong,
+                                if (i == entered.length && !keypadDisabled) palette.accent else palette.borderStrong,
                                 shape
                             ),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (filled) "●" else "_",
+                            text = if (filled) "*" else "_",
                             fontFamily = fonts.displayFamily,
                             style = MaterialTheme.typography.headlineMedium,
                             color = if (filled) palette.background else palette.inkMuted
@@ -211,15 +255,31 @@ private fun VaultPinPad(
                     }
                 }
             }
-            if (wrongAttempts > 0) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "INCORRECT PIN ($wrongAttempts)",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.accent,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
-                )
+            when {
+                setupError -> {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "PASSCODES DID NOT MATCH // TRY AGAIN",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.accentText,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                !isSetupMode && failedAttempts > 0 -> {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = if (isLockedOut) {
+                            "LOCKED FOR ${lockoutRemainingSec}S ($failedAttempts FAILED)"
+                        } else {
+                            "INCORRECT PIN ($failedAttempts)"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.accentText,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         }
 
@@ -245,7 +305,15 @@ private fun VaultPinPad(
                                 .clip(keyShape)
                                 .background(if (isAction) palette.surface else palette.surfaceElevated)
                                 .border(1.dp, palette.borderStrong, keyShape)
-                                .clickable {
+                                .semantics {
+                                    role = Role.Button
+                                    contentDescription = when (label) {
+                                        "CLR" -> "Clear passcode"
+                                        "DEL" -> "Delete last digit"
+                                        else -> "Digit $label"
+                                    }
+                                }
+                                .clickable(enabled = !keypadDisabled) {
                                     if (hapticsEnabled) {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     }
@@ -263,13 +331,27 @@ private fun VaultPinPad(
                                             if (candidate.length < 4) {
                                                 onPlayKeySound()
                                                 entered = candidate
-                                            } else if (candidate == expectedPin) {
-                                                entered = ""
-                                                onVerified()
+                                            } else if (isSetupMode) {
+                                                val prev = firstDraft
+                                                if (prev == null) {
+                                                    onPlayKeySound()
+                                                    firstDraft = candidate
+                                                    entered = ""
+                                                    setupError = false
+                                                } else if (prev == candidate) {
+                                                    entered = candidate
+                                                    setupError = false
+                                                    isSavingSetup = true
+                                                    onSetupPin(candidate)
+                                                } else {
+                                                    entered = ""
+                                                    firstDraft = null
+                                                    setupError = true
+                                                    onSetupMismatch()
+                                                }
                                             } else {
-                                                entered = ""
-                                                wrongAttempts++
-                                                onMismatch()
+                                                entered = candidate
+                                                onSubmitPin(candidate)
                                             }
                                         }
                                     }
@@ -280,7 +362,8 @@ private fun VaultPinPad(
                                 text = label,
                                 fontFamily = if (isAction) fonts.bodyFamily else fonts.displayFamily,
                                 style = if (isAction) MaterialTheme.typography.labelLarge else MaterialTheme.typography.headlineMedium,
-                                color = if (isAction) palette.inkMuted else palette.ink
+                                color = if (keypadDisabled) palette.inkMuted.copy(alpha = 0.45f)
+                                else if (isAction) palette.inkMuted else palette.ink
                             )
                         }
                     }
@@ -297,6 +380,7 @@ private fun VaultUnlockedView(
     settings: LauncherSettings,
     iconCache: AppIconCache?,
     onPlayKeySound: () -> Unit,
+    onSetupMismatch: () -> Unit,
     onUpdateVaultPin: (String) -> Unit,
     onLaunchVaultApp: (AppEntry) -> Unit,
     onToggleVaultApp: (AppEntry, Boolean) -> Unit,
@@ -304,15 +388,16 @@ private fun VaultUnlockedView(
 ) {
     val palette = LocalLauncherPalette.current
     var showManageApps by remember { mutableStateOf(false) }
-    var showPinSetter by remember { mutableStateOf(false) }
+    var showPinSetter by remember { mutableStateOf(!settings.hasVaultPin) }
+    var firstPinDraft by remember { mutableStateOf<String?>(null) }
     var newPinDraft by remember { mutableStateOf("") }
+    var pinChangeError by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .widthIn(max = 640.dp)
             .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
         Row(
@@ -322,13 +407,16 @@ private fun VaultUnlockedView(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
             ) {
                 FolderGlyphArt(glyph = FolderGlyph.LOCK, size = 20.dp)
                 Text(
                     text = "PRIVATE VAULT [${vaultedApps.size}]",
                     style = MaterialTheme.typography.titleMedium,
-                    color = palette.ink
+                    color = palette.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -343,13 +431,16 @@ private fun VaultUnlockedView(
                     hapticsEnabled = settings.hapticsEnabled
                 )
                 MonoHardwareKey(
-                    label = "PIN",
+                    label = if (settings.hasVaultPin) "PIN" else "SET PIN",
                     onClick = {
                         onPlayKeySound()
                         showPinSetter = !showPinSetter
+                        firstPinDraft = null
                         newPinDraft = ""
+                        pinChangeError = false
                     },
                     filled = showPinSetter,
+                    accent = !settings.hasVaultPin && !showPinSetter,
                     compact = true,
                     hapticsEnabled = settings.hapticsEnabled
                 )
@@ -370,33 +461,93 @@ private fun VaultUnlockedView(
                     .padding(top = 10.dp),
                 contentPadding = PaddingValues(12.dp)
             ) {
-                Text(
-                    text = "SET NEW 4-DIGIT FALLBACK PIN: ${newPinDraft.padEnd(4, '_')}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = palette.ink
-                )
-                Spacer(modifier = Modifier.height(8.dp))
+                val masked = "*".repeat(newPinDraft.length).padEnd(4, '_')
+                val headerText = when {
+                    pinChangeError -> "MISMATCH // RE-ENTER 4-DIGIT PIN: $masked"
+                    firstPinDraft == null -> if (settings.hasVaultPin) "NEW 4-DIGIT PIN: $masked" else "SET FALLBACK PIN: $masked"
+                    else -> "CONFIRM 4-DIGIT PIN: $masked"
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    ("0123456789").forEach { d ->
+                    Text(
+                        text = headerText,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (pinChangeError) palette.accentText else palette.ink,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         MonoHardwareKey(
-                            label = d.toString(),
+                            label = "DEL",
                             onClick = {
                                 onPlayKeySound()
-                                if (newPinDraft.length < 4) {
-                                    newPinDraft += d
-                                    if (newPinDraft.length == 4) {
-                                        onUpdateVaultPin(newPinDraft)
-                                        showPinSetter = false
-                                    }
-                                }
+                                newPinDraft = newPinDraft.dropLast(1)
                             },
                             compact = true,
-                            hapticsEnabled = settings.hapticsEnabled,
-                            modifier = Modifier.weight(1f)
+                            hapticsEnabled = settings.hapticsEnabled
                         )
+                        MonoHardwareKey(
+                            label = "X",
+                            onClick = {
+                                onPlayKeySound()
+                                firstPinDraft = null
+                                newPinDraft = ""
+                                pinChangeError = false
+                                showPinSetter = false
+                            },
+                            compact = true,
+                            hapticsEnabled = settings.hapticsEnabled
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("12345", "67890").forEach { rowDigits ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            rowDigits.forEach { d ->
+                                MonoHardwareKey(
+                                    label = d.toString(),
+                                    onClick = {
+                                        if (newPinDraft.length < 4) {
+                                            val next = newPinDraft + d
+                                            if (next.length < 4) {
+                                                onPlayKeySound()
+                                                newPinDraft = next
+                                                pinChangeError = false
+                                            } else {
+                                                val prev = firstPinDraft
+                                                if (prev == null) {
+                                                    onPlayKeySound()
+                                                    firstPinDraft = next
+                                                    newPinDraft = ""
+                                                    pinChangeError = false
+                                                } else if (prev == next) {
+                                                    onUpdateVaultPin(next)
+                                                    firstPinDraft = null
+                                                    newPinDraft = ""
+                                                    pinChangeError = false
+                                                    showPinSetter = false
+                                                } else {
+                                                    firstPinDraft = null
+                                                    newPinDraft = ""
+                                                    pinChangeError = true
+                                                    onSetupMismatch()
+                                                }
+                                            }
+                                        }
+                                    },
+                                    hapticsEnabled = settings.hapticsEnabled,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -406,29 +557,29 @@ private fun VaultUnlockedView(
         PixelDivider()
         Spacer(modifier = Modifier.height(12.dp))
 
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState()),
+        LazyColumn(
+            modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (!showManageApps) {
                 if (vaultedApps.isEmpty()) {
-                    MonoCard(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = "VAULT IS EMPTY.",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = palette.ink
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "TAP + APPS ABOVE OR LONG-PRESS ANY APP IN A-Z TO LOCK IT INSIDE THIS PRIVATE VAULT (HIDDEN FROM HOME, FOLDERS & SEARCH).",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.inkMuted
-                        )
+                    item(key = "vault_empty") {
+                        MonoCard(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = "VAULT IS EMPTY.",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = palette.ink
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "TAP + APPS ABOVE OR LONG-PRESS ANY APP IN A-Z TO LOCK IT INSIDE THIS PRIVATE VAULT (HIDDEN FROM HOME, FOLDERS, DIGEST & SEARCH).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.inkMuted
+                            )
+                        }
                     }
                 } else {
-                    vaultedApps.forEach { app ->
+                    items(vaultedApps, key = { it.componentKey }) { app ->
                         val shape = RoundedCornerShape(palette.iconCornerRadius)
                         Row(
                             modifier = Modifier
@@ -447,6 +598,11 @@ private fun VaultUnlockedView(
                                 iconCache = iconCache,
                                 pixelGridSize = settings.pixelIconGridSize,
                                 customGlyphName = settings.customAppGlyphs[app.componentKey],
+                                liteMode = settings.litePerformanceMode,
+                                preferNativeMonochrome = settings.preferNativeMonochromeIcons,
+                                iconPackPackage = settings.selectedIconPackPackage,
+                                dynamicIconsEnabled = settings.dynamicIconsEnabled,
+                                calendarMode = settings.calendarDisplayMode,
                                 size = 40.dp
                             )
                             Text(
@@ -467,7 +623,7 @@ private fun VaultUnlockedView(
                     }
                 }
             } else {
-                allApps.forEach { app ->
+                items(allApps, key = { "manage_${it.componentKey}" }) { app ->
                     val inside = app.componentKey in settings.vaultedComponents
                     val shape = RoundedCornerShape(palette.iconCornerRadius)
                     Row(
@@ -477,7 +633,7 @@ private fun VaultUnlockedView(
                             .background(if (inside) palette.surfaceElevated else palette.surface)
                             .border(1.dp, if (inside) palette.accent else palette.border, shape)
                             .clickable { onToggleVaultApp(app, !inside) }
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -492,7 +648,7 @@ private fun VaultUnlockedView(
                         Text(
                             text = if (inside) "[ VAULTED ]" else "[ + LOCK ]",
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (inside) palette.accent else palette.inkMuted
+                            color = if (inside) palette.accentText else palette.inkMuted
                         )
                     }
                 }

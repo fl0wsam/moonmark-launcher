@@ -1,10 +1,32 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
+
+val keystorePropsFile = rootProject.file("keystore.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile.isFile) {
+        keystorePropsFile.inputStream().use(::load)
+    }
+}
+val releaseStoreFilePath: String? =
+    System.getenv("MOONMARK_KEYSTORE_PATH") ?: keystoreProps.getProperty("storeFile")
+val releaseStorePassword: String? =
+    System.getenv("MOONMARK_KEYSTORE_PASSWORD") ?: keystoreProps.getProperty("storePassword")
+val releaseKeyAlias: String? =
+    System.getenv("MOONMARK_KEY_ALIAS") ?: keystoreProps.getProperty("keyAlias")
+val releaseKeyPassword: String? =
+    System.getenv("MOONMARK_KEY_PASSWORD") ?: keystoreProps.getProperty("keyPassword")
+val releaseKeystoreFile = releaseStoreFilePath?.takeIf { it.isNotBlank() }?.let { rootProject.file(it) }
+val hasReleaseSigning = releaseKeystoreFile != null &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank() &&
+    releaseKeystoreFile.isFile
 
 android {
     namespace = "dev.moonmark.launcher"
@@ -14,17 +36,39 @@ android {
         applicationId = "dev.moonmark.launcher"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseKeystoreFile!!
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
+    dependenciesInfo {
+        // Keep APKs & bundles reproducible for F-Droid and verifiable open-source builds.
+        includeInApk = false
+        includeInBundle = false
     }
 
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                logger.warn("MOONMARK: Release keystore not configured; signing release build with debug key for local verification.")
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

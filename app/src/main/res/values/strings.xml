@@ -3,9 +3,9 @@
     <string name="notification_listener_label">MOONMARK Media &amp; Quiet Digest</string>
     <string name="lock_service_label">MOONMARK Double-Tap Lock</string>
     <string name="lock_service_description">Allows MOONMARK Launcher to lock your screen on double-tap without reading screen content or personal data.</string>
-    <string name="wallpaper_label">MOONMARK Live Wallpaper</string>
-    <string name="wallpaper_description">Procedural dot-matrix, Glyph rings, 1-bit Bayer horizon &amp; CRT wallpaper synced live to your active MOONMARK theme.</string>
-    <string name="keyboard_label">MOONMARK Keyboard</string>
+    <string name="wallpaper_label">Moonmark Live Wallpaper</string>
+    <string name="wallpaper_description">Procedural dot-matrix, Glyph rings, 1-bit Bayer horizon &amp; CRT wallpaper synced live to your active Moonmark theme.</string>
+    <string name="keyboard_label">Moonmark Keyboard</string>
     <string name="keyboard_subtype_en">MOONMARK // English (QWERTY)</string>
     <string name="keyboard_subtype_fa">MOONMARK // فارسی (Persian)</string>
 </resources>

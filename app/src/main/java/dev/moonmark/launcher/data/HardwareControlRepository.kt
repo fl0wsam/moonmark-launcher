@@ -1,7 +1,9 @@
 package dev.moonmark.launcher.data
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
@@ -9,6 +11,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import androidx.core.content.ContextCompat
 import dev.moonmark.launcher.model.HardwareControlSnapshot
 import dev.moonmark.launcher.model.RingerProfile
 import kotlinx.coroutines.CoroutineScope
@@ -18,6 +21,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 
 class HardwareControlRepository(private val context: Context) {
 
@@ -26,10 +31,12 @@ class HardwareControlRepository(private val context: Context) {
 
     @Volatile
     private var torchCameraId: String? = null
-    @Volatile
+    private val torchLock = Any()
     private var torchRegistered: Boolean = false
+    private var audioReceiverRegistered: Boolean = false
+    private val released = AtomicBoolean(false)
 
-    private val _state = MutableStateFlow(readCurrentSnapshot(torchOn = false))
+    private val _state = MutableStateFlow(HardwareControlSnapshot())
     val state: StateFlow<HardwareControlSnapshot> = _state.asStateFlow()
 
     private val torchCallback = object : CameraManager.TorchCallback() {
@@ -40,21 +47,51 @@ class HardwareControlRepository(private val context: Context) {
         }
     }
 
+    private val audioStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            if (!released.get()) {
+                refresh()
+            }
+        }
+    }
+
     /**
-     * Performs Camera2 HAL torch probing off the main thread so launcher cold-start
-     * is never stalled on budget MediaTek / low-RAM devices.
+     * Performs Camera2 HAL torch probing and initial AudioManager IPC off the main thread so
+     * launcher cold-start is never stalled, and guards registration against concurrent release().
      */
     fun initializeAsync(scope: CoroutineScope) {
         scope.launch(Dispatchers.IO) {
+            if (released.get()) return@launch
             val found = findBackTorchCameraId()
             torchCameraId = found
-            if (found != null && !torchRegistered) {
-                torchRegistered = true
-                runCatching {
-                    cameraManager?.registerTorchCallback(torchCallback, Handler(Looper.getMainLooper()))
+            synchronized(torchLock) {
+                if (!released.get() && found != null && !torchRegistered) {
+                    runCatching {
+                        cameraManager?.registerTorchCallback(torchCallback, Handler(Looper.getMainLooper()))
+                    }.onSuccess {
+                        torchRegistered = true
+                    }
+                }
+                if (!released.get() && !audioReceiverRegistered) {
+                    val filter = IntentFilter().apply {
+                        addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
+                        addAction("android.media.VOLUME_CHANGED_ACTION")
+                    }
+                    runCatching {
+                        ContextCompat.registerReceiver(
+                            context,
+                            audioStateReceiver,
+                            filter,
+                            ContextCompat.RECEIVER_NOT_EXPORTED
+                        )
+                    }.onSuccess {
+                        audioReceiverRegistered = true
+                    }
                 }
             }
-            refresh()
+            if (!released.get()) {
+                refresh()
+            }
         }
     }
 
@@ -64,46 +101,55 @@ class HardwareControlRepository(private val context: Context) {
         }
     }
 
-    fun toggleTorch(): Boolean {
-        val camId = torchCameraId ?: return false
+    fun refreshAsync(scope: CoroutineScope) {
+        scope.launch(Dispatchers.IO) {
+            if (!released.get()) refresh()
+        }
+    }
+
+    suspend fun toggleTorch(): Boolean = withContext(Dispatchers.IO) {
+        val camId = torchCameraId ?: return@withContext false
         val next = !_state.value.torchOn
-        return runCatching {
+        runCatching {
             cameraManager?.setTorchMode(camId, next)
             _state.update { it.copy(torchOn = next) }
             true
         }.getOrDefault(false)
     }
 
-    fun cycleRingerProfile() {
-        val am = audioManager ?: return
-        val nextMode = when (am.ringerMode) {
-            AudioManager.RINGER_MODE_NORMAL -> AudioManager.RINGER_MODE_VIBRATE
-            AudioManager.RINGER_MODE_VIBRATE -> AudioManager.RINGER_MODE_SILENT
-            else -> AudioManager.RINGER_MODE_NORMAL
-        }
-        runCatching {
-            am.ringerMode = nextMode
-        }.onFailure {
-            // If DND policy blocks SILENT, toggle between NORMAL and VIBRATE
-            val fallback = if (am.ringerMode == AudioManager.RINGER_MODE_NORMAL) {
-                AudioManager.RINGER_MODE_VIBRATE
-            } else {
-                AudioManager.RINGER_MODE_NORMAL
+    fun cycleRingerProfileAsync(scope: CoroutineScope) {
+        scope.launch(Dispatchers.IO) {
+            val am = audioManager ?: return@launch
+            val nextMode = when (am.ringerMode) {
+                AudioManager.RINGER_MODE_NORMAL -> AudioManager.RINGER_MODE_VIBRATE
+                AudioManager.RINGER_MODE_VIBRATE -> AudioManager.RINGER_MODE_SILENT
+                else -> AudioManager.RINGER_MODE_NORMAL
             }
-            runCatching { am.ringerMode = fallback }
+            runCatching {
+                am.ringerMode = nextMode
+            }.onFailure {
+                val fallback = if (am.ringerMode == AudioManager.RINGER_MODE_NORMAL) {
+                    AudioManager.RINGER_MODE_VIBRATE
+                } else {
+                    AudioManager.RINGER_MODE_NORMAL
+                }
+                runCatching { am.ringerMode = fallback }
+            }
+            refresh()
         }
-        refresh()
     }
 
-    fun stepMediaVolume(delta: Int) {
-        val am = audioManager ?: return
-        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-        val next = (cur + delta).coerceIn(0, max)
-        runCatching {
-            am.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
+    fun stepMediaVolumeAsync(scope: CoroutineScope, delta: Int) {
+        scope.launch(Dispatchers.IO) {
+            val am = audioManager ?: return@launch
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val next = (cur + delta).coerceIn(0, max)
+            runCatching {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
+            }
+            refresh()
         }
-        refresh()
     }
 
     fun openNetworkPanel() {
@@ -129,9 +175,16 @@ class HardwareControlRepository(private val context: Context) {
     }
 
     fun release() {
-        if (torchRegistered) {
-            torchRegistered = false
-            runCatching { cameraManager?.unregisterTorchCallback(torchCallback) }
+        released.set(true)
+        synchronized(torchLock) {
+            if (torchRegistered) {
+                torchRegistered = false
+                runCatching { cameraManager?.unregisterTorchCallback(torchCallback) }
+            }
+            if (audioReceiverRegistered) {
+                audioReceiverRegistered = false
+                runCatching { context.unregisterReceiver(audioStateReceiver) }
+            }
         }
     }
 

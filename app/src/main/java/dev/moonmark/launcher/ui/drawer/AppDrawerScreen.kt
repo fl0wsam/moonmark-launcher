@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -187,7 +188,7 @@ fun AppDrawerScreen(
         modifier = modifier
             .fillMaxSize()
             .background(palette.background)
-            .clickable(enabled = false) {},
+            .pointerInput(Unit) { detectTapGestures {} },
         contentAlignment = Alignment.TopCenter
     ) {
         DotMatrixBackdrop(
@@ -213,13 +214,18 @@ fun AppDrawerScreen(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
                 ) {
                     DotStatusIndicator(active = true, size = 8.dp)
                     Text(
                         text = "SPOTLIGHT // APPS [${displayedApps.size}]",
                         style = MaterialTheme.typography.titleMedium,
-                        color = palette.ink
+                        color = palette.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -283,10 +289,11 @@ fun AppDrawerScreen(
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(
                             onSearch = {
+                                if (state.drawerSearchQuery.isBlank()) return@KeyboardActions
                                 val firstApp = state.drawerApps.firstOrNull()
                                 if (firstApp != null) {
                                     onAppClick(firstApp)
-                                } else if (state.drawerSearchQuery.isNotBlank()) {
+                                } else {
                                     onWebSearch(state.drawerSearchQuery)
                                 }
                             }
@@ -300,10 +307,11 @@ fun AppDrawerScreen(
                     Text(
                         text = "CLR",
                         style = MaterialTheme.typography.labelMedium,
-                        color = palette.accent,
+                        color = palette.accentText,
                         modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
                             .clickable { onSearchQueryChange("") }
-                            .padding(horizontal = 4.dp)
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
                     )
                 }
             }
@@ -545,7 +553,21 @@ fun AppDrawerScreen(
                                             .horizontalScroll(rememberScrollState()),
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
+                                        val focusLockActive = state.focusTimer.isRunning &&
+                                            !state.focusTimer.isBreakPhase &&
+                                            settings.focusLockEnabled
                                         recentApps.forEach { app ->
+                                            val guarded = FrictionGateLogic.shouldRequireFriction(
+                                                componentKey = app.componentKey,
+                                                settings = settings,
+                                                focusLockActive = focusLockActive,
+                                                effectiveModeOverride = state.effectivePolicy.effectiveFrictionMode
+                                            )
+                                            val unread = if (settings.showNotificationDots) {
+                                                state.notifications.countsByPackage[app.packageName] ?: 0
+                                            } else {
+                                                0
+                                            }
                                             Column(
                                                 modifier = Modifier
                                                     .width(56.dp)
@@ -561,6 +583,8 @@ fun AppDrawerScreen(
                                                     iconStyle = settings.iconStyle,
                                                     iconCache = iconCache,
                                                     size = 42.dp,
+                                                    showGuardedDot = guarded,
+                                                    unreadCount = unread,
                                                     pixelGridSize = settings.pixelIconGridSize,
                                                     customGlyphName = settings.customAppGlyphs[app.componentKey],
                                                     liteMode = settings.litePerformanceMode,
@@ -794,7 +818,7 @@ private fun DrawerAppRow(
             iconStyle = settings.iconStyle,
             iconCache = iconCache,
             size = 38.dp,
-            showGuardedDot = requiresFriction,
+            showGuardedDot = false,
             unreadCount = unreadCount,
             pixelGridSize = settings.pixelIconGridSize,
             customGlyphName = settings.customAppGlyphs[app.componentKey],
@@ -819,7 +843,7 @@ private fun DrawerAppRow(
             Text(
                 text = "[NEW]",
                 style = MaterialTheme.typography.labelSmall,
-                color = palette.accent
+                color = palette.accentText
             )
         }
         if (isPinned) {
@@ -833,7 +857,7 @@ private fun DrawerAppRow(
             Text(
                 text = "[CODE]",
                 style = MaterialTheme.typography.labelSmall,
-                color = palette.accent
+                color = palette.accentText
             )
         }
     }

@@ -135,12 +135,13 @@ object SpotlightSearchEngine {
     }
 
     private fun formatNumber(value: Double): String {
-        val rounded = value.roundToLong()
-        return if (abs(value - rounded.toDouble()) < 1e-9 && abs(value) < 1e15) {
+        val clean = if (abs(value) < 1e-12) 0.0 else value
+        val rounded = clean.roundToLong()
+        return if (abs(clean - rounded.toDouble()) < 1e-9 && abs(clean) < 1e15) {
             rounded.toString()
         } else {
-            val s = String.format(java.util.Locale.US, "%.6f", value)
-            s.trimEnd('0').trimEnd('.')
+            val s = String.format(java.util.Locale.US, "%.6f", clean).trimEnd('0').trimEnd('.')
+            if (s == "-0") "0" else s
         }
     }
 
@@ -157,29 +158,30 @@ object SpotlightSearchEngine {
             while (pos < s.length && s[pos].isWhitespace()) pos++
         }
 
-        private fun parseAddSub(): Double? {
-            var left = parseMulDiv() ?: return null
+        private fun parseAddSub(depth: Int = 0): Double? {
+            if (depth > 32) return null
+            var left = parseMulDiv(depth) ?: return null
             while (true) {
                 skipWs()
                 if (pos >= s.length) break
                 val op = s[pos]
                 if (op != '+' && op != '-') break
                 pos++
-                val right = parseMulDiv() ?: return null
+                val right = parseMulDiv(depth) ?: return null
                 left = if (op == '+') left + right else left - right
             }
             return left
         }
 
-        private fun parseMulDiv(): Double? {
-            var left = parsePower() ?: return null
+        private fun parseMulDiv(depth: Int = 0): Double? {
+            var left = parsePower(depth) ?: return null
             while (true) {
                 skipWs()
                 if (pos >= s.length) break
                 val op = s[pos]
                 if (op != '*' && op != '/' && op != '%') break
                 pos++
-                val right = parsePower() ?: return null
+                val right = parsePower(depth) ?: return null
                 left = when (op) {
                     '*' -> left * right
                     '/' -> if (abs(right) < 1e-12) return null else left / right
@@ -190,39 +192,35 @@ object SpotlightSearchEngine {
             return left
         }
 
-        private fun parsePower(): Double? {
-            val base = parseUnary() ?: return null
+        private fun parsePower(depth: Int = 0): Double? {
+            if (depth > 32) return null
+            skipWs()
+            if (pos < s.length && s[pos] == '-') {
+                pos++
+                val magnitude = parsePower(depth + 1) ?: return null
+                return -magnitude
+            }
+            if (pos < s.length && s[pos] == '+') {
+                pos++
+                return parsePower(depth + 1)
+            }
+            val base = parsePrimary(depth + 1) ?: return null
             skipWs()
             if (pos < s.length && s[pos] == '^') {
                 pos++
-                val exp = parsePower() ?: return null
+                val exp = parsePower(depth + 1) ?: return null
                 return base.pow(exp)
             }
             return base
         }
 
-        private fun parseUnary(): Double? {
-            skipWs()
-            if (pos >= s.length) return null
-            return when (s[pos]) {
-                '+' -> {
-                    pos++
-                    parseUnary()
-                }
-                '-' -> {
-                    pos++
-                    parseUnary()?.let { -it }
-                }
-                else -> parsePrimary()
-            }
-        }
-
-        private fun parsePrimary(): Double? {
+        private fun parsePrimary(depth: Int = 0): Double? {
+            if (depth > 32) return null
             skipWs()
             if (pos >= s.length) return null
             if (s[pos] == '(') {
                 pos++
-                val inner = parseAddSub() ?: return null
+                val inner = parseAddSub(depth + 1) ?: return null
                 skipWs()
                 if (pos >= s.length || s[pos] != ')') return null
                 pos++
@@ -236,15 +234,19 @@ object SpotlightSearchEngine {
             }
             if (pos == start) return null
             val num = s.substring(start, pos).toDoubleOrNull() ?: return null
-            // Trailing percentage modifier: "50%" -> 0.5
+            // Trailing percentage modifier: "50%" -> 0.5 (but keep "10 % 3" and "10 % -3" as modulo)
+            val numEnd = pos
             skipWs()
             if (pos < s.length && s[pos] == '%') {
-                // Only consume '%' as unary percent if NOT followed by digit or '(' (modulo)
-                val nextPos = pos + 1
-                var peek = nextPos
+                val hadSpaceBeforePct = pos > numEnd
+                var peek = pos + 1
                 while (peek < s.length && s[peek].isWhitespace()) peek++
-                val followedByOperand = peek < s.length && (s[peek].isDigit() || s[peek] == '(' || s[peek] == '.')
-                if (!followedByOperand) {
+                val followedByDirectOperand = peek < s.length && (s[peek].isDigit() || s[peek] == '(' || s[peek] == '.')
+                val followedBySignedOperand = hadSpaceBeforePct &&
+                    peek + 1 < s.length &&
+                    (s[peek] == '-' || s[peek] == '+') &&
+                    (s[peek + 1].isDigit() || s[peek + 1] == '(' || s[peek + 1] == '.')
+                if (!followedByDirectOperand && !followedBySignedOperand) {
                     pos++
                     return num / 100.0
                 }

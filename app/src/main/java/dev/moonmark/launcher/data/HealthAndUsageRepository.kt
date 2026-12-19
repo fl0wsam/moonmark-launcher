@@ -2,6 +2,7 @@ package dev.moonmark.launcher.data
 
 import android.Manifest
 import android.app.AppOpsManager
+import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
@@ -24,6 +25,73 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.ZoneId
+
+/**
+ * Pure-JVM session-interval aggregator for Android UsageEvents so today's screen time is computed
+ * strictly within [windowStartMs, windowEndMs] without INTERVAL_DAILY UTC bucket bleed-over.
+ */
+object UsageEventsAggregator {
+    const val KIND_RESUMED = 1
+    const val KIND_PAUSED = 2
+    const val KIND_SCREEN_OFF = 3
+
+    data class EventSample(
+        val packageName: String,
+        val timestampMs: Long,
+        val kind: Int
+    )
+
+    fun aggregateForegroundMs(
+        events: List<EventSample>,
+        windowStartMs: Long,
+        windowEndMs: Long,
+        excludedPackage: String
+    ): Map<String, Long> {
+        if (windowEndMs <= windowStartMs) return emptyMap()
+        val totals = LinkedHashMap<String, Long>()
+        var activePkg: String? = null
+        var activeStartMs = 0L
+
+        fun closeActive(atMs: Long) {
+            val pkg = activePkg ?: return
+            val clampedEnd = atMs.coerceIn(windowStartMs, windowEndMs)
+            val clampedStart = activeStartMs.coerceIn(windowStartMs, windowEndMs)
+            if (pkg != excludedPackage && clampedEnd > clampedStart) {
+                totals[pkg] = (totals[pkg] ?: 0L) + (clampedEnd - clampedStart)
+            }
+            activePkg = null
+            activeStartMs = 0L
+        }
+
+        for (ev in events) {
+            val ts = ev.timestampMs.coerceIn(windowStartMs, windowEndMs)
+            when (ev.kind) {
+                KIND_RESUMED -> {
+                    if (activePkg != null && activePkg != ev.packageName) {
+                        closeActive(ts)
+                    }
+                    if (activePkg == null) {
+                        activePkg = ev.packageName
+                        activeStartMs = ts
+                    }
+                }
+                KIND_PAUSED -> {
+                    if (activePkg == ev.packageName) {
+                        closeActive(ts)
+                    }
+                }
+                KIND_SCREEN_OFF -> {
+                    closeActive(ts)
+                }
+            }
+        }
+        // Close any still-foreground app up to windowEndMs (capped at 4h to avoid orphaned events)
+        if (activePkg != null && (windowEndMs - activeStartMs) in 1L..(4L * 3_600_000L)) {
+            closeActive(windowEndMs)
+        }
+        return totals
+    }
+}
 
 class HealthAndUsageRepository(
     private val context: Context,
@@ -82,12 +150,22 @@ class HealthAndUsageRepository(
             return@callbackFlow
         }
 
+        // Cache today's step baseline in memory so DataStore is only written on day rollover or reboot
+        var cachedDayIso: String? = null
+        var cachedBaseline: Int = -1
+
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent?) {
                 val raw = event?.values?.firstOrNull()?.toInt() ?: return
-                launch {
-                    val todayIso = LocalDate.now().toString()
+                val todayIso = LocalDate.now().toString()
+                if (cachedDayIso == todayIso && cachedBaseline >= 0 && raw >= cachedBaseline) {
+                    trySend((raw - cachedBaseline).coerceAtLeast(0))
+                    return
+                }
+                launch(Dispatchers.IO) {
                     val baseline = settingsRepo.readOrUpdateStepBaseline(todayIso, raw)
+                    cachedDayIso = todayIso
+                    cachedBaseline = baseline
                     trySend((raw - baseline).coerceAtLeast(0))
                 }
             }
@@ -95,7 +173,13 @@ class HealthAndUsageRepository(
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
         }
 
-        sensorManager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
+        // Batch hardware FIFO up to 5 seconds at NORMAL sampling rate to save battery
+        sensorManager.registerListener(
+            listener,
+            sensor,
+            SensorManager.SENSOR_DELAY_NORMAL,
+            5_000_000
+        )
         awaitClose {
             runCatching { sensorManager.unregisterListener(listener) }
         }
@@ -123,25 +207,42 @@ class HealthAndUsageRepository(
             .toInstant()
             .toEpochMilli()
         val nowMs = System.currentTimeMillis()
-        val stats = runCatching {
-            usageManager?.queryUsageStats(
-                UsageStatsManager.INTERVAL_DAILY,
-                startOfDayMs,
-                nowMs
-            ).orEmpty()
-        }.getOrDefault(emptyList())
+
+        val samples = ArrayList<UsageEventsAggregator.EventSample>(256)
+        runCatching {
+            val usageEvents = usageManager?.queryEvents(startOfDayMs, nowMs)
+            if (usageEvents != null) {
+                val event = UsageEvents.Event()
+                while (usageEvents.hasNextEvent()) {
+                    usageEvents.getNextEvent(event)
+                    val kind = when (event.eventType) {
+                        UsageEvents.Event.ACTIVITY_RESUMED -> UsageEventsAggregator.KIND_RESUMED
+                        UsageEvents.Event.ACTIVITY_PAUSED,
+                        UsageEvents.Event.ACTIVITY_STOPPED -> UsageEventsAggregator.KIND_PAUSED
+                        UsageEvents.Event.SCREEN_NON_INTERACTIVE -> UsageEventsAggregator.KIND_SCREEN_OFF
+                        else -> 0
+                    }
+                    if (kind != 0) {
+                        samples.add(
+                            UsageEventsAggregator.EventSample(
+                                packageName = event.packageName.orEmpty(),
+                                timestampMs = event.timeStamp,
+                                kind = kind
+                            )
+                        )
+                    }
+                }
+            }
+        }
 
         val pm = context.packageManager
         val ownPkg = context.packageName
-
-        val aggregated = LinkedHashMap<String, Long>()
-        for (stat in stats) {
-            if (stat.packageName == ownPkg) continue
-            val ms = stat.totalTimeInForeground
-            if (ms > 0L) {
-                aggregated[stat.packageName] = (aggregated[stat.packageName] ?: 0L) + ms
-            }
-        }
+        val aggregated = UsageEventsAggregator.aggregateForegroundMs(
+            events = samples,
+            windowStartMs = startOfDayMs,
+            windowEndMs = nowMs,
+            excludedPackage = ownPkg
+        )
 
         val totalMinutes = aggregated.values.sum() / 60_000L
         val top = aggregated.entries

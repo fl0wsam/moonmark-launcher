@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -25,6 +27,7 @@ import dev.moonmark.launcher.theme.LocalLauncherFonts
 import dev.moonmark.launcher.theme.LocalLauncherPalette
 import java.time.LocalDate
 import java.time.LocalTime
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -34,6 +37,19 @@ enum class DynamicIconKind {
     CALENDAR,
     CLOCK
 }
+
+/**
+ * Shared minute-resolution clock/date state provided once at LauncherRoot so Dynamic Calendar &
+ * Clock icons update live without spawning per-icon coroutines or waking up in background.
+ */
+@Immutable
+data class DynamicIconTime(
+    val date: LocalDate = LocalDate.now(),
+    val hour: Int = LocalTime.now().hour,
+    val minute: Int = LocalTime.now().minute
+)
+
+val LocalDynamicIconTime = compositionLocalOf { DynamicIconTime() }
 
 object DynamicIconLogic {
     fun detect(app: AppEntry): DynamicIconKind {
@@ -53,7 +69,7 @@ fun DynamicCalendarIconContent(
 ) {
     val palette = LocalLauncherPalette.current
     val fonts = LocalLauncherFonts.current
-    val today = LocalDate.now()
+    val today = LocalDynamicIconTime.current.date
     val dayNumber = if (calendarMode == CalendarDisplayMode.SHAMSI) {
         PersianCalendarLogic.fromGregorian(today).day
     } else {
@@ -79,7 +95,7 @@ fun DynamicCalendarIconContent(
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = String.format("%02d", dayNumber),
+                text = String.format(Locale.US, "%02d", dayNumber),
                 fontFamily = fonts.displayFamily,
                 fontWeight = FontWeight.Bold,
                 fontSize = (size.value * 0.36f).sp,
@@ -93,9 +109,9 @@ fun DynamicCalendarIconContent(
 @Composable
 fun DynamicClockIconContent(size: Dp) {
     val palette = LocalLauncherPalette.current
-    val now = LocalTime.now()
-    val hourAngle = (((now.hour % 12) + now.minute / 60f) / 12f) * (2f * PI.toFloat()) - (PI.toFloat() / 2f)
-    val minuteAngle = (now.minute / 60f) * (2f * PI.toFloat()) - (PI.toFloat() / 2f)
+    val clockTime = LocalDynamicIconTime.current
+    val hourAngle = (((clockTime.hour % 12) + clockTime.minute / 60f) / 12f) * (2f * PI.toFloat()) - (PI.toFloat() / 2f)
+    val minuteAngle = (clockTime.minute / 60f) * (2f * PI.toFloat()) - (PI.toFloat() / 2f)
 
     Canvas(
         modifier = Modifier

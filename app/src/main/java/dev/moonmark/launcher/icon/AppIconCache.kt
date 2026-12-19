@@ -146,9 +146,31 @@ class AppIconCache(private val appContext: Context) {
 
     fun trimMemory(level: Int) {
         when {
-            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> cache.evictAll()
-            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> cache.trimToSize(maxCacheKb / 3)
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> {
+                cache.evictAll()
+                iconPackManager.clearCache()
+            }
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
+                cache.trimToSize(maxCacheKb / 3)
+                iconPackManager.clearCache()
+            }
             else -> cache.trimToSize(maxCacheKb / 2)
+        }
+    }
+
+    fun evictPackage(packageName: String) {
+        val prefix = "$packageName/"
+        val packSuffix = "|$packageName"
+        val snapshotKeys = cache.snapshot().keys
+        var evictedPack = false
+        for (key in snapshotKeys) {
+            if (key.startsWith(prefix) || key.endsWith(packSuffix)) {
+                cache.remove(key)
+                if (key.endsWith(packSuffix)) evictedPack = true
+            }
+        }
+        if (evictedPack) {
+            iconPackManager.clearCache()
         }
     }
 

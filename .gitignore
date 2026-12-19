@@ -22,6 +22,7 @@ captures/
 *.keystore
 *.p12
 *.pem
+keystore.properties
 
 # OS & Editor clutter
 .DS_Store

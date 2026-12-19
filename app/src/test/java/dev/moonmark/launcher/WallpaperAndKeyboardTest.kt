@@ -136,8 +136,14 @@ class WallpaperAndKeyboardTest {
         assertTrue(
             KeyboardTextLogic.shouldConvertDoubleSpaceToPeriod("hello ", KeyboardLanguage.EN, 1000L, 1200L)
         )
+        assertTrue(
+            KeyboardTextLogic.shouldConvertDoubleSpaceToPeriod("سلام ", KeyboardLanguage.FA, 1000L, 1200L)
+        )
         assertFalse(
-            KeyboardTextLogic.shouldConvertDoubleSpaceToPeriod("hello ", KeyboardLanguage.FA, 1000L, 1200L)
+            KeyboardTextLogic.shouldConvertDoubleSpaceToPeriod("hello. ", KeyboardLanguage.EN, 1000L, 1200L)
+        )
+        assertFalse(
+            KeyboardTextLogic.shouldConvertDoubleSpaceToPeriod("hello ", KeyboardLanguage.EN, 1000L, 1800L)
         )
     }
 

@@ -14,6 +14,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import dev.moonmark.launcher.domain.BreakTrackerLogic
 import dev.moonmark.launcher.domain.DetoxStatsLogic
 import dev.moonmark.launcher.domain.DeviceProfileLogic
+import dev.moonmark.launcher.domain.VaultPinSecurity
 import dev.moonmark.launcher.model.AiProviderId
 import dev.moonmark.launcher.model.AiQuotaCodec
 import dev.moonmark.launcher.model.AiServiceConfig
@@ -51,9 +52,11 @@ import dev.moonmark.launcher.model.WeatherSnapshot
 import dev.moonmark.launcher.model.WidgetHeightSize
 import dev.moonmark.launcher.theme.LauncherThemeId
 import dev.moonmark.launcher.theme.PixelFontChoice
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.util.UUID
 
@@ -82,8 +85,6 @@ class SettingsRepository(private val context: Context) {
         val SHOW_TELEMETRY = booleanPreferencesKey("show_telemetry")
         val SHOW_WIDGET_BAY = booleanPreferencesKey("show_widget_bay")
         val ENABLED_WIDGETS = stringPreferencesKey("enabled_widgets_ordered")
-        val SHOW_MEDIA = booleanPreferencesKey("show_media")
-        val SHOW_CHECKLIST = booleanPreferencesKey("show_checklist")
         val SHOW_GRID_OVERLAY = booleanPreferencesKey("show_grid_overlay")
         val AUTO_FOCUS_SEARCH = booleanPreferencesKey("auto_focus_search")
         val AUTO_LAUNCH_SINGLE = booleanPreferencesKey("auto_launch_single")
@@ -96,6 +97,8 @@ class SettingsRepository(private val context: Context) {
         val HAS_SEEDED = booleanPreferencesKey("has_seeded")
         val LONGEST_BREAK_MIN = longPreferencesKey("longest_break_min")
         val LAST_BREAK_MIN = longPreferencesKey("last_break_min")
+        val BREAK_STATS_DATE = stringPreferencesKey("break_stats_date")
+        val SCREEN_OFF_TS = longPreferencesKey("screen_off_ts")
         val LAST_ACTIVE_TS = longPreferencesKey("last_active_ts")
         val CHECKLIST_RAW = stringPreferencesKey("checklist_raw")
         val CHECKLIST_INITIALIZED = booleanPreferencesKey("checklist_initialized")
@@ -219,13 +222,13 @@ class SettingsRepository(private val context: Context) {
             guardedComponents = prefs[Keys.GUARDED_SET].orEmpty(),
             hiddenComponents = prefs[Keys.HIDDEN_SET].orEmpty(),
             vaultedComponents = prefs[Keys.VAULTED_SET].orEmpty(),
-            vaultPin = prefs[Keys.VAULT_PIN] ?: "0000",
+            vaultPinHash = prefs[Keys.VAULT_PIN].orEmpty(),
             folders = HomeFolderCodec.decode(prefs[Keys.FOLDERS_RAW].orEmpty()),
             appAliases = AppAliasCodec.decode(prefs[Keys.APP_ALIASES_RAW].orEmpty()),
             showNotificationDots = prefs[Keys.SHOW_NOTIF_DOTS] ?: true,
             hostedAppWidgetId = prefs[Keys.HOSTED_WIDGET_ID] ?: -1,
             hostedAppWidgetLabel = prefs[Keys.HOSTED_WIDGET_LABEL].orEmpty(),
-            frictionMode = enumOrDefault(prefs[Keys.FRICTION_MODE], FrictionMode.NON_ESSENTIALS),
+            frictionMode = enumOrDefault(prefs[Keys.FRICTION_MODE], FrictionMode.SELECTED_ONLY),
             frictionCodeLength = (prefs[Keys.FRICTION_LENGTH] ?: 4).coerceIn(4, 8),
             frictionCooldownSeconds = (prefs[Keys.FRICTION_COOLDOWN] ?: 0).coerceIn(0, 10),
             intentBudgetEnabled = prefs[Keys.INTENT_BUDGET_ENABLED] ?: true,
@@ -274,14 +277,22 @@ class SettingsRepository(private val context: Context) {
             worldClockZoneId = prefs[Keys.WORLD_CLOCK_ZONE] ?: "America/New_York",
             worldClockCode = prefs[Keys.WORLD_CLOCK_CODE] ?: "NYC",
             habits = habits,
-            countdownTitle = prefs[Keys.COUNTDOWN_TITLE] ?: "SHIP MOONMARK V2",
+            countdownTitle = prefs[Keys.COUNTDOWN_TITLE] ?: "EXPLORE MOONMARK",
             countdownTargetIsoDate = prefs[Keys.COUNTDOWN_DATE] ?: LocalDate.now().plusDays(14).toString(),
             dailyStepGoal = (prefs[Keys.STEP_GOAL] ?: 8000).coerceIn(1000, 50000),
             focusMinutes = (prefs[Keys.FOCUS_MINUTES] ?: 25).coerceIn(5, 90),
             focusLockEnabled = prefs[Keys.FOCUS_LOCK] ?: true,
             hasSeededDefaults = prefs[Keys.HAS_SEEDED] ?: false,
-            longestBreakMinutes = prefs[Keys.LONGEST_BREAK_MIN] ?: 0L,
-            lastBreakMinutes = prefs[Keys.LAST_BREAK_MIN] ?: 0L,
+            longestBreakMinutes = BreakTrackerLogic.effectiveTodayMinutes(
+                storedDateIso = prefs[Keys.BREAK_STATS_DATE].orEmpty(),
+                minutes = prefs[Keys.LONGEST_BREAK_MIN] ?: 0L,
+                todayIso = LocalDate.now().toString()
+            ),
+            lastBreakMinutes = BreakTrackerLogic.effectiveTodayMinutes(
+                storedDateIso = prefs[Keys.BREAK_STATS_DATE].orEmpty(),
+                minutes = prefs[Keys.LAST_BREAK_MIN] ?: 0L,
+                todayIso = LocalDate.now().toString()
+            ),
             lastActiveTimestamp = prefs[Keys.LAST_ACTIVE_TS] ?: 0L,
             checklistItems = checklist,
             aiServices = AiQuotaCodec.decode(prefs[Keys.AI_SERVICES_RAW].orEmpty()),
@@ -462,15 +473,6 @@ class SettingsRepository(private val context: Context) {
         context.launcherDataStore.edit { it[Keys.THEME_ID] = themeId.name }
     }
 
-    suspend fun cycleTheme() {
-        context.launcherDataStore.edit { prefs ->
-            val current = enumOrDefault(prefs[Keys.THEME_ID], LauncherThemeId.OBSIDIAN_DOT)
-            val all = LauncherThemeId.entries
-            val next = all[(all.indexOf(current) + 1) % all.size]
-            prefs[Keys.THEME_ID] = next.name
-        }
-    }
-
     suspend fun setDisplayFont(choice: PixelFontChoice) {
         context.launcherDataStore.edit { it[Keys.DISPLAY_FONT] = choice.name }
     }
@@ -616,30 +618,15 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
-    // --- Native Android AppWidgetHost persistence ---
-
-    suspend fun setHostedAppWidget(widgetId: Int, label: String) {
-        context.launcherDataStore.edit { prefs ->
-            prefs[Keys.HOSTED_WIDGET_ID] = widgetId
-            prefs[Keys.HOSTED_WIDGET_LABEL] = label.trim().uppercase()
-        }
-    }
-
-    suspend fun clearHostedAppWidget() {
-        context.launcherDataStore.edit { prefs ->
-            prefs[Keys.HOSTED_WIDGET_ID] = -1
-            prefs[Keys.HOSTED_WIDGET_LABEL] = ""
-        }
-    }
-
-    // --- Phase 3: Private Vault, Detox Stats & Scheduled Profiles ---
+    // --- Private Vault, Detox Stats & Scheduled Profiles ---
 
     suspend fun setVaulted(componentKey: String, vaulted: Boolean) {
+        val pkgName = componentKey.substringBefore('/')
         context.launcherDataStore.edit { prefs ->
             val current = prefs[Keys.VAULTED_SET].orEmpty().toMutableSet()
             if (vaulted) {
                 current.add(componentKey)
-                // Remove from pinned essentials and folders so vaulted apps leave zero trace
+                // Remove from pinned essentials, folders, pinned shortcuts, and recents so vaulted apps leave zero trace
                 val pinned = prefs[Keys.PINNED_ORDERED]
                     .orEmpty()
                     .split("\n")
@@ -648,6 +635,14 @@ class SettingsRepository(private val context: Context) {
                 val cleanedFolders = HomeFolderCodec.decode(prefs[Keys.FOLDERS_RAW].orEmpty())
                     .map { f -> f.copy(componentKeys = f.componentKeys.filterNot { it == componentKey }) }
                 prefs[Keys.FOLDERS_RAW] = HomeFolderCodec.encode(cleanedFolders)
+                val cleanedShortcuts = PinnedShortcutCodec.decode(prefs[Keys.PINNED_SHORTCUTS_RAW].orEmpty())
+                    .filterNot { it.packageName == pkgName }
+                prefs[Keys.PINNED_SHORTCUTS_RAW] = PinnedShortcutCodec.encode(cleanedShortcuts)
+                val cleanedRecents = prefs[Keys.RECENT_APPS_RAW]
+                    .orEmpty()
+                    .split("\n")
+                    .filter { it.isNotBlank() && it != componentKey }
+                prefs[Keys.RECENT_APPS_RAW] = cleanedRecents.joinToString("\n")
             } else {
                 current.remove(componentKey)
             }
@@ -656,9 +651,21 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setVaultPin(pin: String) {
-        val clean = pin.filter { it.isDigit() }.take(4)
-        if (clean.length != 4) return
-        context.launcherDataStore.edit { it[Keys.VAULT_PIN] = clean }
+        val clean = pin.filter { it in '0'..'9' }.take(4)
+        if (!VaultPinSecurity.isValidPinFormat(clean)) return
+        val hashed = withContext(Dispatchers.Default) { VaultPinSecurity.hashPin(clean) }
+        context.launcherDataStore.edit { it[Keys.VAULT_PIN] = hashed }
+    }
+
+    suspend fun migrateLegacyVaultPinIfNeeded(plaintextPin: String) {
+        if (!VaultPinSecurity.isValidPinFormat(plaintextPin)) return
+        val hashed = withContext(Dispatchers.Default) { VaultPinSecurity.hashPin(plaintextPin) }
+        context.launcherDataStore.edit { prefs ->
+            val existing = prefs[Keys.VAULT_PIN].orEmpty()
+            if (VaultPinSecurity.isLegacyPlaintext(existing) && VaultPinSecurity.verifyPin(plaintextPin, existing)) {
+                prefs[Keys.VAULT_PIN] = hashed
+            }
+        }
     }
 
     suspend fun recordImpulseResisted(today: LocalDate = LocalDate.now()) {
@@ -843,6 +850,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.PINNED_SHORTCUTS_RAW] = PinnedShortcutCodec.encode(restored.pinnedShortcuts)
             prefs[Keys.HOME_CLOCK_STYLE] = restored.homeClockStyle.name
             prefs[Keys.LUNAR_DIAL_FACE] = restored.lunarDialFaceMode.name
+            prefs[Keys.WEATHER_CACHED_TS] = 0L
             prefs[Keys.SETUP_WIZARD_DONE] = true
             prefs[Keys.HAS_SEEDED] = true
         }
@@ -868,6 +876,9 @@ class SettingsRepository(private val context: Context) {
                     .split("\n")
                     .filter { it.isNotBlank() && it != componentKey }
                 prefs[Keys.PINNED_ORDERED] = pinned.joinToString("\n")
+                val cleanedFolders = HomeFolderCodec.decode(prefs[Keys.FOLDERS_RAW].orEmpty())
+                    .map { f -> f.copy(componentKeys = f.componentKeys.filterNot { it == componentKey }) }
+                prefs[Keys.FOLDERS_RAW] = HomeFolderCodec.encode(cleanedFolders)
             } else {
                 current.remove(componentKey)
             }
@@ -980,26 +991,31 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
-    suspend fun recordLauncherResume(nowMs: Long) {
+    suspend fun recordScreenOff(nowMs: Long) {
         context.launcherDataStore.edit { prefs ->
-            val lastTs = prefs[Keys.LAST_ACTIVE_TS] ?: 0L
-            val prevLongest = prefs[Keys.LONGEST_BREAK_MIN] ?: 0L
-            val prevLast = prefs[Keys.LAST_BREAK_MIN] ?: 0L
-            val update = BreakTrackerLogic.recordReturn(
-                previousTimestampMs = lastTs,
-                nowMs = nowMs,
-                previousLongestMinutes = prevLongest,
-                previousLastMinutes = prevLast
-            )
-            prefs[Keys.LAST_BREAK_MIN] = update.lastBreakMinutes
-            prefs[Keys.LONGEST_BREAK_MIN] = update.longestBreakMinutes
-            prefs[Keys.LAST_ACTIVE_TS] = nowMs
+            prefs[Keys.SCREEN_OFF_TS] = nowMs
         }
     }
 
-    suspend fun recordLauncherPause(nowMs: Long) {
+    suspend fun recordScreenUnlock(nowMs: Long, today: LocalDate = LocalDate.now()) {
+        val currentPrefs = context.launcherDataStore.data.first()
+        val screenOffTs = currentPrefs[Keys.SCREEN_OFF_TS] ?: 0L
+        if (screenOffTs <= 0L) return
         context.launcherDataStore.edit { prefs ->
-            prefs[Keys.LAST_ACTIVE_TS] = nowMs
+            val offTs = prefs[Keys.SCREEN_OFF_TS] ?: 0L
+            if (offTs <= 0L) return@edit
+            val update = BreakTrackerLogic.recordReturn(
+                previousTimestampMs = offTs,
+                nowMs = nowMs,
+                previousLongestMinutes = prefs[Keys.LONGEST_BREAK_MIN] ?: 0L,
+                previousLastMinutes = prefs[Keys.LAST_BREAK_MIN] ?: 0L,
+                storedDateIso = prefs[Keys.BREAK_STATS_DATE].orEmpty(),
+                todayIso = today.toString()
+            )
+            prefs[Keys.LAST_BREAK_MIN] = update.lastBreakMinutes
+            prefs[Keys.LONGEST_BREAK_MIN] = update.longestBreakMinutes
+            prefs[Keys.BREAK_STATS_DATE] = update.statsDateIso
+            prefs[Keys.SCREEN_OFF_TS] = 0L
         }
     }
 
@@ -1165,17 +1181,23 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
-    suspend fun addHostedWidgetSlot(slot: HostedWidgetSlot) {
+    suspend fun addHostedWidgetSlot(slot: HostedWidgetSlot): List<Int> {
+        val evicted = mutableListOf<Int>()
         context.launcherDataStore.edit { prefs ->
             val current = HostedWidgetSlotCodec.decode(prefs[Keys.HOSTED_WIDGETS_RAW].orEmpty())
                 .filterNot { it.widgetId == slot.widgetId }
                 .toMutableList()
             current.add(slot)
+            val overflow = (current.size - 5).coerceAtLeast(0)
+            if (overflow > 0) {
+                evicted.addAll(current.take(overflow).map { it.widgetId })
+            }
             val trimmed = current.takeLast(5)
             prefs[Keys.HOSTED_WIDGETS_RAW] = HostedWidgetSlotCodec.encode(trimmed)
             prefs[Keys.HOSTED_WIDGET_ID] = trimmed.firstOrNull()?.widgetId ?: -1
             prefs[Keys.HOSTED_WIDGET_LABEL] = trimmed.firstOrNull()?.label.orEmpty()
         }
+        return evicted
     }
 
     suspend fun updateHostedWidgetSize(widgetId: Int, size: WidgetHeightSize) {
@@ -1231,6 +1253,7 @@ class SettingsRepository(private val context: Context) {
     suspend fun applyLunarPreset(darkVariant: Boolean) {
         context.launcherDataStore.edit { prefs ->
             prefs[Keys.THEME_ID] = if (darkVariant) LauncherThemeId.LUNAR_DARK.name else LauncherThemeId.LUNAR_CHALK.name
+            prefs[Keys.SHOW_CLOCK] = true
             prefs[Keys.HOME_CLOCK_STYLE] = HomeClockStyle.LUNAR_DIAL.name
             prefs[Keys.LUNAR_DIAL_FACE] = LunarDialFaceMode.INSTRUMENT.name
             prefs[Keys.WALLPAPER_STYLE] = WallpaperStyle.LUNAR_ORBIT.name

@@ -3,6 +3,7 @@ package dev.moonmark.launcher.ui.settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,12 +12,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -27,6 +31,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -158,7 +166,7 @@ fun SettingsScreen(
         modifier = modifier
             .fillMaxSize()
             .background(palette.background)
-            .clickable(enabled = false) {},
+            .pointerInput(Unit) { detectTapGestures {} },
         contentAlignment = Alignment.TopCenter
     ) {
         DotMatrixBackdrop(
@@ -172,6 +180,7 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .imePadding()
         ) {
             Row(
                 modifier = Modifier
@@ -264,7 +273,8 @@ fun SettingsScreen(
                                 rowThemes.forEach { themeId ->
                                     ThemeSwatchCard(
                                         themeId = themeId,
-                                        selected = settings.themeId == themeId,
+                                        selected = state.effectivePolicy.effectiveThemeId == themeId,
+                                        contrast = settings.displayContrast,
                                         onClick = { onSelectTheme(themeId) },
                                         modifier = Modifier.weight(1f)
                                     )
@@ -293,7 +303,8 @@ fun SettingsScreen(
                         MonoHardwareKey(
                             label = "LUNAR DARK DECK",
                             onClick = { onApplyLunarPreset(true) },
-                            accent = settings.themeId == LauncherThemeId.LUNAR_DARK && settings.homeClockStyle == HomeClockStyle.LUNAR_DIAL,
+                            accent = state.effectivePolicy.effectiveThemeId == LauncherThemeId.LUNAR_DARK &&
+                                settings.homeClockStyle == HomeClockStyle.LUNAR_DIAL,
                             compact = true,
                             hapticsEnabled = settings.hapticsEnabled,
                             modifier = Modifier.weight(1f)
@@ -301,7 +312,8 @@ fun SettingsScreen(
                         MonoHardwareKey(
                             label = "LUNAR CHALK DECK",
                             onClick = { onApplyLunarPreset(false) },
-                            accent = settings.themeId == LauncherThemeId.LUNAR_CHALK && settings.homeClockStyle == HomeClockStyle.LUNAR_DIAL,
+                            accent = state.effectivePolicy.effectiveThemeId == LauncherThemeId.LUNAR_CHALK &&
+                                settings.homeClockStyle == HomeClockStyle.LUNAR_DIAL,
                             compact = true,
                             hapticsEnabled = settings.hapticsEnabled,
                             modifier = Modifier.weight(1f)
@@ -994,6 +1006,7 @@ fun SettingsScreen(
                                     label = if (enabled) "ON" else "OFF",
                                     onClick = { onToggleWidgetEnabled(widget) },
                                     accent = enabled,
+                                    enabled = !enabled || settings.enabledWidgets.size > 1,
                                     compact = true,
                                     hapticsEnabled = settings.hapticsEnabled
                                 )
@@ -1312,10 +1325,11 @@ private fun SettingsSectionHeader(title: String) {
 private fun ThemeSwatchCard(
     themeId: LauncherThemeId,
     selected: Boolean,
+    contrast: DisplayContrastPreset = DisplayContrastPreset.STANDARD,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val preview = remember(themeId) { paletteFor(themeId) }
+    val preview = remember(themeId, contrast) { paletteFor(themeId, contrast) }
     val activePalette = LocalLauncherPalette.current
     val shape = RoundedCornerShape(preview.cardCornerRadius.coerceAtMost(12.dp))
 
@@ -1365,7 +1379,7 @@ private fun ThemeSwatchCard(
                 Text(
                     text = "ACTIVE",
                     style = MaterialTheme.typography.labelSmall,
-                    color = preview.accent
+                    color = preview.accentText
                 )
             }
         }
@@ -1497,7 +1511,8 @@ private fun SettingsToggleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onToggle)
+            .heightIn(min = 48.dp)
+            .toggleable(value = checked, role = Role.Switch, onValueChange = { onToggle() })
             .padding(vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
@@ -1511,7 +1526,7 @@ private fun SettingsToggleRow(
         Text(
             text = if (checked) "[ ON ]" else "[OFF]",
             style = MaterialTheme.typography.labelLarge,
-            color = if (checked) palette.accent else palette.inkMuted
+            color = if (checked) palette.accentText else palette.inkMuted
         )
     }
 }
@@ -1528,6 +1543,8 @@ private fun GestureCycleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .semantics { role = Role.Button }
             .clickable {
                 val next = actions[(actions.indexOf(current) + 1) % actions.size]
                 onCycle(next)

@@ -4,6 +4,13 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -126,7 +133,7 @@ fun LunarDialWatchCard(
             state.weather.tempCelsius.roundToInt()
         }
         val unit = if (settings.weatherUseFahrenheit) "F" else "C"
-        "$temp°$unit // ${settings.weatherCity.take(5)}"
+        "$temp°$unit // ${settings.weatherCity}"
     } else {
         "1.00G // O2 OK"
     }
@@ -137,23 +144,28 @@ fun LunarDialWatchCard(
     }
 
     var dragX by remember { mutableFloatStateOf(0f) }
+    val currentSwipeLeft by rememberUpdatedState(onSwipeLeft)
+    val currentSwipeRight by rememberUpdatedState(onSwipeRight)
+    val swipeThresholdPx = with(LocalDensity.current) { 42.dp.toPx() }
+    val cachedTriPath = remember { Path() }
+    val cachedStarPath = remember { Path() }
 
     MonoCard(
         modifier = Modifier
             .fillMaxWidth()
-            .pointerInput(Unit) {
+            .pointerInput(swipeThresholdPx) {
                 detectHorizontalDragGestures(
                     onDragStart = { dragX = 0f },
                     onHorizontalDrag = { _, amount -> dragX += amount },
                     onDragEnd = {
-                        if (abs(dragX) > 100f) {
-                            if (dragX < 0f) onSwipeLeft() else onSwipeRight()
+                        if (abs(dragX) > swipeThresholdPx) {
+                            if (dragX < 0f) currentSwipeLeft() else currentSwipeRight()
                         }
                     }
                 )
             },
         emphasized = true,
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 9.dp)
     ) {
         // Header telemetry bar
         Row(
@@ -163,7 +175,8 @@ fun LunarDialWatchCard(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f)
             ) {
                 // Mini 4-color orbital badge block
                 Row(horizontalArrangement = Arrangement.spacedBy(1.5.dp)) {
@@ -177,15 +190,34 @@ fun LunarDialWatchCard(
                     }
                 }
                 Text(
-                    text = "MOONMARK // ${faceMode.shortCode}",
+                    text = "MOONMARK // ${faceMode.displayName}",
                     style = MaterialTheme.typography.labelMedium,
-                    color = palette.ink
+                    color = palette.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Subtle face-cycle indicator dots (DIAL / ORB / MRK)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier.padding(end = 2.dp)
+                ) {
+                    LunarDialFaceMode.entries.forEach { m ->
+                        Box(
+                            modifier = Modifier
+                                .size(if (m == faceMode) 6.dp else 4.dp)
+                                .clip(CircleShape)
+                                .background(if (m == faceMode) palette.accent else palette.borderStrong)
+                        )
+                    }
+                }
                 MonoHardwareKey(
-                    label = faceMode.shortCode,
+                    label = "FACE",
                     onClick = onCycleWatchFace,
                     compact = true,
                     hapticsEnabled = settings.hapticsEnabled
@@ -199,7 +231,7 @@ fun LunarDialWatchCard(
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(7.dp))
 
         // Main Instrument Cluster: Left Flight Readouts | Center Lunar Watch Dial | Right Telemetry
         Row(
@@ -210,7 +242,7 @@ fun LunarDialWatchCard(
             // Left Readout Stack (LOCAL / UT / O2-PWR)
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Column {
                     Text(
@@ -230,7 +262,7 @@ fun LunarDialWatchCard(
                             Text(
                                 text = ":${t.seconds}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = OrbitalStripeColors.Red,
+                                color = palette.telemetryRedText,
                                 modifier = Modifier.padding(bottom = 3.dp, start = 2.dp)
                             )
                         }
@@ -247,7 +279,7 @@ fun LunarDialWatchCard(
                     Text(
                         text = if (t.isCharging) "O2 // CHG" else "O2 // PWR",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (t.batteryPercent <= 20) OrbitalStripeColors.Red else OrbitalStripeColors.Blue
+                        color = if (t.batteryPercent <= 20) palette.telemetryRedText else palette.telemetryBlueText
                     )
                     Text(
                         text = "${t.batteryPercent}%",
@@ -257,43 +289,47 @@ fun LunarDialWatchCard(
                 }
             }
 
-            // Center Interactive Lunar Watch Dial
+            // Center Interactive Lunar Watch Dial (drawBehind keeps ripple visible on top)
             Box(
                 modifier = Modifier
                     .padding(horizontal = 4.dp)
-                    .size(134.dp)
+                    .size(118.dp)
                     .clip(CircleShape)
+                    .drawBehind {
+                        drawLunarDial(
+                            palette = palette,
+                            faceMode = faceMode,
+                            hourDeg = handAngles.hourDeg,
+                            minuteDeg = handAngles.minuteDeg,
+                            secondDeg = handAngles.secondDeg,
+                            showSeconds = t.seconds.isNotEmpty() && !settings.litePerformanceMode,
+                            batteryFraction = batteryFraction,
+                            isCharging = t.isCharging,
+                            activityFraction = stepFraction,
+                            hourOrbitDeg = orbitAngles.hourOrbitDeg,
+                            minuteOrbitDeg = orbitAngles.minuteOrbitDeg,
+                            dayOrbitDeg = orbitAngles.dayOrbitDeg,
+                            triPath = cachedTriPath,
+                            starPath = cachedStarPath
+                        )
+                    }
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = "Lunar watch face ${faceMode.displayName}. Tap to switch face."
+                    }
                     .clickable {
                         if (settings.hapticsEnabled) {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         }
                         onCycleWatchFace()
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    drawLunarDial(
-                        palette = palette,
-                        faceMode = faceMode,
-                        hourDeg = handAngles.hourDeg,
-                        minuteDeg = handAngles.minuteDeg,
-                        secondDeg = handAngles.secondDeg,
-                        showSeconds = t.seconds.isNotEmpty() && !settings.litePerformanceMode,
-                        batteryFraction = batteryFraction,
-                        isCharging = t.isCharging,
-                        activityFraction = stepFraction,
-                        hourOrbitDeg = orbitAngles.hourOrbitDeg,
-                        minuteOrbitDeg = orbitAngles.minuteOrbitDeg,
-                        dayOrbitDeg = orbitAngles.dayOrbitDeg
-                    )
-                }
-            }
+                    }
+            )
 
             // Right Readout Stack (DATE / ENV / STEP)
             Column(
                 modifier = Modifier.weight(1f),
                 horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
@@ -321,7 +357,7 @@ fun LunarDialWatchCard(
                     Text(
                         text = tempLabel,
                         style = MaterialTheme.typography.labelSmall,
-                        color = OrbitalStripeColors.Gold,
+                        color = palette.telemetryGoldText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -335,8 +371,8 @@ fun LunarDialWatchCard(
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
-        OrbitalStripeBar(height = 3.dp)
+        Spacer(modifier = Modifier.height(7.dp))
+        OrbitalStripeBar(height = 2.5.dp)
     }
 }
 
@@ -352,7 +388,9 @@ private fun DrawScope.drawLunarDial(
     activityFraction: Float,
     hourOrbitDeg: Float,
     minuteOrbitDeg: Float,
-    dayOrbitDeg: Float
+    dayOrbitDeg: Float,
+    triPath: Path,
+    starPath: Path
 ) {
     val cx = size.width * 0.5f
     val cy = size.height * 0.5f
@@ -455,13 +493,12 @@ private fun DrawScope.drawLunarDial(
 
     // 12-o'clock Crimson triangle index marker (signature lunar bezel detail)
     val triY = cy - r + 2.5.dp.toPx()
-    val tri = Path().apply {
-        moveTo(cx, triY + 4.5.dp.toPx())
-        lineTo(cx - 3.dp.toPx(), triY)
-        lineTo(cx + 3.dp.toPx(), triY)
-        close()
-    }
-    drawPath(tri, color = OrbitalStripeColors.Red)
+    triPath.reset()
+    triPath.moveTo(cx, triY + 4.5.dp.toPx())
+    triPath.lineTo(cx - 3.dp.toPx(), triY)
+    triPath.lineTo(cx + 3.dp.toPx(), triY)
+    triPath.close()
+    drawPath(triPath, color = OrbitalStripeColors.Red)
 
     // 4. Face-Specific Center Instrument
     val faceR = innerBezelR - 8.dp.toPx()
@@ -590,17 +627,16 @@ private fun DrawScope.drawLunarDial(
             // Crisp 4-point Moonmark explorer starburst in center
             val starR = faceR * 0.38f
             val innerStar = starR * 0.26f
-            val starPath = Path().apply {
-                moveTo(cx, cy - starR)
-                lineTo(cx + innerStar, cy - innerStar)
-                lineTo(cx + starR, cy)
-                lineTo(cx + innerStar, cy + innerStar)
-                lineTo(cx, cy + starR)
-                lineTo(cx - innerStar, cy + innerStar)
-                lineTo(cx - starR, cy)
-                lineTo(cx - innerStar, cy - innerStar)
-                close()
-            }
+            starPath.reset()
+            starPath.moveTo(cx, cy - starR)
+            starPath.lineTo(cx + innerStar, cy - innerStar)
+            starPath.lineTo(cx + starR, cy)
+            starPath.lineTo(cx + innerStar, cy + innerStar)
+            starPath.lineTo(cx, cy + starR)
+            starPath.lineTo(cx - innerStar, cy + innerStar)
+            starPath.lineTo(cx - starR, cy)
+            starPath.lineTo(cx - innerStar, cy - innerStar)
+            starPath.close()
             drawPath(starPath, color = palette.ink)
             drawCircle(color = OrbitalStripeColors.Red, radius = 2.dp.toPx(), center = Offset(cx, cy))
         }

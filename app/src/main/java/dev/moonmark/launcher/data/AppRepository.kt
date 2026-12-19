@@ -13,6 +13,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.os.UserHandle
 import android.os.UserManager
@@ -22,11 +24,14 @@ import dev.moonmark.launcher.model.AppCategory
 import dev.moonmark.launcher.model.AppEntry
 import dev.moonmark.launcher.model.AppShortcutItem
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicReference
 
 class AppRepository(private val context: Context) {
 
@@ -36,26 +41,44 @@ class AppRepository(private val context: Context) {
         context.getSystemService(Context.USER_SERVICE) as? UserManager
     private val primaryUser: UserHandle = Process.myUserHandle()
 
-    fun observeInstalledApps(): Flow<List<AppEntry>> = callbackFlow {
+    fun observeInstalledApps(onPackageChanged: ((String) -> Unit)? = null): Flow<List<AppEntry>> = callbackFlow {
+        val pendingRefresh = AtomicReference<Job?>(null)
         val refreshJob = {
-            launch {
+            val next = launch {
+                delay(180L)
                 trySend(queryInstalledApps())
             }
+            pendingRefresh.getAndSet(next)?.cancel()
         }
 
-        refreshJob()
+        trySend(queryInstalledApps())
 
         val launcherCallback = object : LauncherApps.Callback() {
-            override fun onPackageRemoved(packageName: String?, user: UserHandle?) { refreshJob() }
-            override fun onPackageAdded(packageName: String?, user: UserHandle?) { refreshJob() }
-            override fun onPackageChanged(packageName: String?, user: UserHandle?) { refreshJob() }
-            override fun onPackagesAvailable(packageNames: Array<out String>?, user: UserHandle?, replacing: Boolean) { refreshJob() }
-            override fun onPackagesUnavailable(packageNames: Array<out String>?, user: UserHandle?, replacing: Boolean) { refreshJob() }
+            override fun onPackageRemoved(packageName: String?, user: UserHandle?) {
+                packageName?.let { onPackageChanged?.invoke(it) }
+                refreshJob()
+            }
+            override fun onPackageAdded(packageName: String?, user: UserHandle?) {
+                packageName?.let { onPackageChanged?.invoke(it) }
+                refreshJob()
+            }
+            override fun onPackageChanged(packageName: String?, user: UserHandle?) {
+                packageName?.let { onPackageChanged?.invoke(it) }
+                refreshJob()
+            }
+            override fun onPackagesAvailable(packageNames: Array<out String>?, user: UserHandle?, replacing: Boolean) {
+                packageNames?.forEach { onPackageChanged?.invoke(it) }
+                refreshJob()
+            }
+            override fun onPackagesUnavailable(packageNames: Array<out String>?, user: UserHandle?, replacing: Boolean) {
+                packageNames?.forEach { onPackageChanged?.invoke(it) }
+                refreshJob()
+            }
             override fun onPackagesSuspended(packageNames: Array<out String>?, user: UserHandle?) { refreshJob() }
             override fun onPackagesUnsuspended(packageNames: Array<out String>?, user: UserHandle?) { refreshJob() }
         }
 
-        runCatching { launcherApps?.registerCallback(launcherCallback) }
+        runCatching { launcherApps?.registerCallback(launcherCallback, Handler(Looper.getMainLooper())) }
 
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -75,7 +98,7 @@ class AppRepository(private val context: Context) {
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
         } else {
             @Suppress("DEPRECATION")
             context.registerReceiver(receiver, filter)
@@ -266,6 +289,9 @@ class AppRepository(private val context: Context) {
             if (launchedViaLa) return true
         }
 
+        // Never fall back to personal profile startActivity when launching a work-profile app
+        if (app.userSerial != 0L) return false
+
         val intent = Intent(Intent.ACTION_MAIN).apply {
             addCategory(Intent.CATEGORY_LAUNCHER)
             component = ComponentName(app.packageName, app.activityName)
@@ -316,6 +342,7 @@ class AppRepository(private val context: Context) {
     fun requestUninstall(app: AppEntry) {
         val intent = Intent(Intent.ACTION_DELETE).apply {
             data = Uri.parse("package:${app.packageName}")
+            putExtra(Intent.EXTRA_USER, resolveUserHandle(app.userSerial))
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching { context.startActivity(intent) }
@@ -417,6 +444,9 @@ class AppRepository(private val context: Context) {
 
     @SuppressLint("WrongConstant", "PrivateApi")
     fun expandNotificationShade() {
+        if (dev.moonmark.launcher.service.MoonmarkAccessibilityService.requestExpandNotifications()) {
+            return
+        }
         runCatching {
             val statusBarService = context.getSystemService("statusbar") ?: return
             val statusBarManager = Class.forName("android.app.StatusBarManager")

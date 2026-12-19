@@ -16,7 +16,7 @@ enum class ActiveScheduleProfile(val badge: String, val displayName: String) {
 data class EffectiveDetoxPolicy(
     val activeProfile: ActiveScheduleProfile = ActiveScheduleProfile.NONE,
     val effectiveThemeId: LauncherThemeId = LauncherThemeId.OBSIDIAN_DOT,
-    val effectiveFrictionMode: FrictionMode = FrictionMode.NON_ESSENTIALS,
+    val effectiveFrictionMode: FrictionMode = FrictionMode.SELECTED_ONLY,
     val effectiveCodeLength: Int = 4,
     val effectiveCooldownSeconds: Int = 0
 )
@@ -91,7 +91,7 @@ object FocusScheduleLogic {
 
     fun formatMinuteOfDay(minuteOfDay: Int): String {
         val clamped = minuteOfDay.coerceIn(0, 1439)
-        return String.format("%02d:%02d", clamped / 60, clamped % 60)
+        return String.format(java.util.Locale.US, "%02d:%02d", clamped / 60, clamped % 60)
     }
 }
 

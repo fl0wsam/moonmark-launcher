@@ -40,7 +40,7 @@ object FrictionGateLogic {
         repeat(safeLength) {
             var digit = random.nextInt(0, 10)
             if (digit == lastDigit) {
-                digit = (digit + 1 + random.nextInt(0, 8)) % 10
+                digit = (digit + 1 + random.nextInt(0, 9)) % 10
             }
             sb.append(digit)
             lastDigit = digit

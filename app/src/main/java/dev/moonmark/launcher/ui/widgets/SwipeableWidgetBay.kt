@@ -1,5 +1,9 @@
 package dev.moonmark.launcher.ui.widgets
 
+import android.appwidget.AppWidgetHostView
+import android.os.Build
+import android.os.Bundle
+import android.util.SizeF
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -7,15 +11,20 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -42,6 +51,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -107,7 +120,6 @@ data class WidgetBayCallbacks(
     val onRemoveChecklist: (String) -> Unit,
     val onClearCompletedChecklist: () -> Unit,
     val onPickNativeWidget: () -> Unit,
-    val onClearNativeWidget: () -> Unit,
     val onRemoveHostedWidget: (Int) -> Unit = {},
     val onCycleHostedWidgetSize: (Int, WidgetHeightSize) -> Unit = { _, _ -> },
     val onRefreshAiQuota: () -> Unit = {},
@@ -144,19 +156,28 @@ fun SwipeableWidgetBay(
         onDispose { onVisibleWidgetChanged(null) }
     }
 
+    val tabListState = rememberLazyListState()
+    LaunchedEffect(pagerState.currentPage, widgets.size) {
+        val target = pagerState.currentPage.coerceIn(0, (widgets.size - 1).coerceAtLeast(0))
+        if (state.settings.litePerformanceMode) {
+            tabListState.scrollToItem(target)
+        } else {
+            tabListState.animateScrollToItem(target)
+        }
+    }
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Quick jump hardware tabs strip
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+        // Quick jump hardware tabs strip (auto-scrolls to follow active pager tab)
+        LazyRow(
+            state = tabListState,
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            widgets.forEachIndexed { index, widgetType ->
+            itemsIndexed(widgets, key = { _, w -> w.name }) { index, widgetType ->
                 val isSelected = pagerState.currentPage == index
                 val hasLivePulse = when (widgetType) {
                     HomeWidgetType.AI_QUOTA -> state.aiQuota.services.any { it.remainingPercent <= 20 || it.daysUntilRenewal <= 3 }
@@ -168,6 +189,7 @@ fun SwipeableWidgetBay(
                 val shape = RoundedCornerShape(palette.buttonCornerRadius)
                 Row(
                     modifier = Modifier
+                        .heightIn(min = 32.dp)
                         .clip(shape)
                         .background(if (isSelected) palette.ink else palette.surface)
                         .border(
@@ -175,6 +197,10 @@ fun SwipeableWidgetBay(
                             color = if (isSelected) palette.ink else palette.border,
                             shape = shape
                         )
+                        .semantics {
+                            role = Role.Tab
+                            contentDescription = "${widgetType.displayName} widget"
+                        }
                         .clickable {
                             if (state.settings.hapticsEnabled) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -188,7 +214,7 @@ fun SwipeableWidgetBay(
                                 }
                             }
                         }
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
@@ -216,7 +242,7 @@ fun SwipeableWidgetBay(
             pageSpacing = 10.dp,
             modifier = Modifier.fillMaxWidth()
         ) { page ->
-            when (widgets[page]) {
+            when (widgets.getOrNull(page)) {
                 HomeWidgetType.WEATHER_WORLD_CLOCK -> WeatherWorldClockCard(state, callbacks)
                 HomeWidgetType.AI_QUOTA -> AiQuotaCard(state, callbacks)
                 HomeWidgetType.HABITS_MATRIX -> HabitsMatrixCard(state, callbacks)
@@ -228,6 +254,7 @@ fun SwipeableWidgetBay(
                 HomeWidgetType.MEDIA_DECK -> MediaDeckCard(state, callbacks)
                 HomeWidgetType.CHECKLIST -> ChecklistDeckCard(state, callbacks)
                 HomeWidgetType.NATIVE_WIDGET -> NativeAndroidWidgetCard(state, callbacks, widgetHostManager)
+                null -> Unit
             }
         }
 
@@ -268,7 +295,7 @@ private fun AiQuotaCard(
     var editingProvider by remember { mutableStateOf(AiProviderId.CLAUDE) }
     var syncUrlDraft by remember(settings.aiQuotaSyncUrl) { mutableStateOf(settings.aiQuotaSyncUrl) }
 
-    val fallbackStatuses = remember(settings.aiServices) {
+    val fallbackStatuses = remember(settings.aiServices, state.telemetry.dayOfYearLabel) {
         val nowMs = System.currentTimeMillis()
         val today = LocalDate.now()
         settings.aiServices.map { cfg ->
@@ -312,8 +339,10 @@ private fun AiQuotaCard(
                     Text(
                         text = ai.syncError,
                         style = MaterialTheme.typography.labelSmall,
-                        color = palette.accent,
-                        maxLines = 1
+                        color = palette.accentText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                 }
             }
@@ -507,7 +536,7 @@ private fun AiQuotaCard(
                 ) {
                     if (syncUrlDraft.isEmpty()) {
                         Text(
-                            text = "http://192.168.x.x/ai-quota.json",
+                            text = "https://example.com/ai-quota.json",
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.inkMuted,
                             maxLines = 1,
@@ -893,11 +922,12 @@ private fun HabitsMatrixCard(
 ) {
     val palette = LocalLauncherPalette.current
     val settings = state.settings
-    val today = remember { LocalDate.now() }
+    val today = remember(state.telemetry.dayOfYearLabel) { LocalDate.now() }
     val habits = settings.habits
     val doneToday = habits.count { HabitLogic.isCompletedOn(it, today) }
 
     var showAdd by remember { mutableStateOf(false) }
+    var showAllHabits by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
 
     MonoCard(
@@ -994,13 +1024,26 @@ private fun HabitsMatrixCard(
                 color = palette.inkMuted
             )
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                habits.take(4).forEach { habit ->
+            val visibleHabits = if (showAllHabits) habits else habits.take(4)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                visibleHabits.forEach { habit ->
                     HabitMatrixRow(
                         habit = habit,
                         today = today,
                         onToggle = { callbacks.onToggleHabit(habit.id) },
                         onRemove = { callbacks.onRemoveHabit(habit.id) }
+                    )
+                }
+                if (habits.size > 4) {
+                    MonoHardwareKey(
+                        label = if (showAllHabits) "SHOW LESS" else "+${habits.size - 4} MORE HABITS",
+                        onClick = {
+                            callbacks.onPlayKeySound()
+                            showAllHabits = !showAllHabits
+                        },
+                        compact = true,
+                        hapticsEnabled = settings.hapticsEnabled,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
@@ -1065,14 +1108,23 @@ private fun HabitMatrixRow(
             style = MaterialTheme.typography.labelSmall,
             color = if (streak > 0) palette.ink else palette.inkMuted
         )
-        Text(
-            text = "x",
-            style = MaterialTheme.typography.labelSmall,
-            color = palette.inkMuted,
+        Box(
             modifier = Modifier
-                .clickable(onClick = onRemove)
-                .padding(horizontal = 3.dp)
-        )
+                .size(36.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .semantics {
+                    role = Role.Button
+                    contentDescription = "Delete habit ${habit.title}"
+                }
+                .clickable(onClick = onRemove),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "x",
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.inkMuted
+            )
+        }
     }
 }
 
@@ -1084,7 +1136,7 @@ private fun CalendarCountdownCard(
     val palette = LocalLauncherPalette.current
     val fonts = LocalLauncherFonts.current
     val settings = state.settings
-    val today = remember { LocalDate.now() }
+    val today = remember(state.telemetry.dayOfYearLabel) { LocalDate.now() }
     val daysLeft = CountdownLogic.daysRemaining(settings.countdownTargetIsoDate, today)
     val badge = CountdownLogic.formatBadge(daysLeft)
 
@@ -1855,6 +1907,7 @@ private fun ChecklistDeckCard(
         }
 
         Spacer(modifier = Modifier.height(8.dp))
+        var showAllChecklist by remember { mutableStateOf(false) }
         if (items.isEmpty()) {
             Text(
                 text = "NO ACTIVE ITEMS. TAP + ADD TO CAPTURE.",
@@ -1862,8 +1915,9 @@ private fun ChecklistDeckCard(
                 color = palette.inkMuted
             )
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                items.take(4).forEach { item ->
+            val visibleItems = if (showAllChecklist) items else items.take(4)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                visibleItems.forEach { item ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1881,7 +1935,7 @@ private fun ChecklistDeckCard(
                         Text(
                             text = if (item.completed) "[X]" else "[ ]",
                             style = MaterialTheme.typography.labelLarge,
-                            color = if (item.completed) palette.accent else palette.ink
+                            color = if (item.completed) palette.accentText else palette.ink
                         )
                         Text(
                             text = item.text,
@@ -1893,15 +1947,36 @@ private fun ChecklistDeckCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Text(
-                            text = "x",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = palette.inkMuted,
+                        Box(
                             modifier = Modifier
-                                .clickable { callbacks.onRemoveChecklist(item.id) }
-                                .padding(horizontal = 5.dp)
-                        )
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .semantics {
+                                    role = Role.Button
+                                    contentDescription = "Delete item ${item.text}"
+                                }
+                                .clickable { callbacks.onRemoveChecklist(item.id) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "x",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.inkMuted
+                            )
+                        }
                     }
+                }
+                if (items.size > 4) {
+                    MonoHardwareKey(
+                        label = if (showAllChecklist) "SHOW LESS" else "+${items.size - 4} MORE ITEMS",
+                        onClick = {
+                            callbacks.onPlayKeySound()
+                            showAllChecklist = !showAllChecklist
+                        },
+                        compact = true,
+                        hapticsEnabled = hapticsEnabled,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }
@@ -2017,7 +2092,7 @@ private fun NativeAndroidWidgetCard(
             val hostMgr = widgetHostManager
             val containerShape = RoundedCornerShape(palette.iconCornerRadius)
             val heightDp = activeSlot.size.heightDp
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(heightDp.dp)
@@ -2026,15 +2101,30 @@ private fun NativeAndroidWidgetCard(
                     .border(1.dp, palette.border, containerShape)
                     .padding(4.dp)
             ) {
-                key(activeSlot.widgetId, heightDp) {
+                val measuredWidthDp = (maxWidth.value - 8f).toInt().coerceAtLeast(160)
+                val applySize: (AppWidgetHostView) -> Unit = { hv ->
+                    runCatching {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            hv.updateAppWidgetSize(
+                                Bundle(),
+                                listOf(SizeF(measuredWidthDp.toFloat(), heightDp.toFloat()))
+                            )
+                        } else {
+                            @Suppress("DEPRECATION")
+                            hv.updateAppWidgetSize(null, measuredWidthDp, heightDp, measuredWidthDp, heightDp)
+                        }
+                    }
+                }
+                key(activeSlot.widgetId) {
                     AndroidView(
                         factory = { ctx ->
-                            hostMgr?.createHostView(ctx, activeSlot.widgetId)?.also { hv ->
-                                runCatching {
-                                    @Suppress("DEPRECATION")
-                                    hv.updateAppWidgetSize(null, 300, heightDp, 380, heightDp)
-                                }
-                            } ?: android.widget.FrameLayout(ctx)
+                            hostMgr?.createHostView(ctx, activeSlot.widgetId)?.also(applySize)
+                                ?: android.widget.FrameLayout(ctx)
+                        },
+                        update = { view ->
+                            if (view is AppWidgetHostView) {
+                                applySize(view)
+                            }
                         },
                         modifier = Modifier.fillMaxWidth()
                     )

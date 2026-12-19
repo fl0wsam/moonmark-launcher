@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -36,11 +37,15 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
@@ -106,6 +111,7 @@ fun HomeScreen(
     onCycleLunarDialFace: () -> Unit = {},
     onDispatchGesture: (GestureAction) -> Unit,
     onVisibleWidgetChanged: (HomeWidgetType?) -> Unit = {},
+    isOccluded: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalLauncherPalette.current
@@ -119,6 +125,9 @@ fun HomeScreen(
             userEssentialsColumns = settings.essentialsColumns
         )
     }
+    val density = LocalDensity.current
+    val verticalSwipeThresholdPx = with(density) { 44.dp.toPx() }
+    val horizontalSwipeThresholdPx = with(density) { 56.dp.toPx() }
     val scrollState = rememberScrollState()
     val rightPaneScrollState = rememberScrollState()
 
@@ -136,18 +145,20 @@ fun HomeScreen(
         modifier = modifier
             .fillMaxSize()
             .background(homeBgColor)
-            .pointerInput(settings.swipeDownAction, settings.hapticsEnabled) {
+            .pointerInput(settings.swipeDownAction, settings.hapticsEnabled, verticalSwipeThresholdPx) {
                 detectVerticalDragGestures(
                     onDragStart = { dragY = 0f },
                     onVerticalDrag = { _, amount -> dragY += amount },
                     onDragEnd = {
-                        val threshold = 110f
-                        if (dragY < -threshold) {
+                        if (dragY < -verticalSwipeThresholdPx) {
                             if (settings.hapticsEnabled) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
                             onOpenDrawer(false)
-                        } else if (dragY > threshold && scrollState.value == 0) {
+                        } else if (dragY > verticalSwipeThresholdPx &&
+                            scrollState.value == 0 &&
+                            rightPaneScrollState.value == 0
+                        ) {
                             if (settings.hapticsEnabled) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
@@ -156,18 +167,17 @@ fun HomeScreen(
                     }
                 )
             }
-            .pointerInput(settings.swipeLeftAction, settings.swipeRightAction, settings.hapticsEnabled) {
+            .pointerInput(settings.swipeLeftAction, settings.swipeRightAction, settings.hapticsEnabled, horizontalSwipeThresholdPx) {
                 detectHorizontalDragGestures(
                     onDragStart = { dragX = 0f },
                     onHorizontalDrag = { _, amount -> dragX += amount },
                     onDragEnd = {
-                        val threshold = 135f
-                        if (dragX < -threshold) {
+                        if (dragX < -horizontalSwipeThresholdPx) {
                             if (settings.hapticsEnabled) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
                             onDispatchGesture(settings.swipeLeftAction)
-                        } else if (dragX > threshold) {
+                        } else if (dragX > horizontalSwipeThresholdPx) {
                             if (settings.hapticsEnabled) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
@@ -217,7 +227,7 @@ fun HomeScreen(
                 }
                 MoonmarkWallpaperCanvas(
                     config = wpConfig,
-                    animate = !settings.litePerformanceMode,
+                    animate = !settings.litePerformanceMode && !isOccluded,
                     allowTouchRipples = false,
                     allowFrameMarks = false
                 )
@@ -229,7 +239,8 @@ fun HomeScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .imePadding(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             TopStatusStrip(
@@ -295,7 +306,10 @@ fun HomeScreen(
                             }
                         }
                         if (settings.showTelemetryWidget) {
-                            TelemetryRow(state = state)
+                            TelemetryRow(
+                                state = state,
+                                hideDuplicatePower = settings.showClockWidget && settings.homeClockStyle == HomeClockStyle.LUNAR_DIAL
+                            )
                         }
                         if (settings.showWidgetBay && settings.enabledWidgets.isNotEmpty()) {
                             SwipeableWidgetBay(
@@ -336,14 +350,18 @@ fun HomeScreen(
                 }
             } else {
                 // Phone & Tablet Portrait (800x1280 centered spacious single column)
-                Column(
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .widthIn(max = layout.maxHomeContentWidthDp.dp)
                         .fillMaxWidth()
+                ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
                         .verticalScroll(scrollState)
                         .padding(horizontal = layout.horizontalPaddingDp.dp),
-                    verticalArrangement = Arrangement.spacedBy(11.dp)
+                    verticalArrangement = Arrangement.spacedBy(9.dp)
                 ) {
                     if (settings.showClockWidget) {
                         if (settings.homeClockStyle == HomeClockStyle.LUNAR_DIAL) {
@@ -365,7 +383,10 @@ fun HomeScreen(
                     }
 
                     if (settings.showTelemetryWidget) {
-                        TelemetryRow(state = state)
+                        TelemetryRow(
+                            state = state,
+                            hideDuplicatePower = settings.showClockWidget && settings.homeClockStyle == HomeClockStyle.LUNAR_DIAL
+                        )
                     }
 
                     if (settings.showWidgetBay && settings.enabledWidgets.isNotEmpty()) {
@@ -396,12 +417,27 @@ fun HomeScreen(
 
                     Spacer(modifier = Modifier.height(8.dp))
                 }
+
+                if (scrollState.canScrollForward && settings.homeBackdropMode == HomeBackdropMode.CLASSIC_DOTS) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(22.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, palette.background)
+                                )
+                            )
+                    )
+                }
+                }
             }
 
             BottomHardwareDock(
                 state = state,
                 iconCache = iconCache,
-                totalAppsCount = state.drawerApps.size,
+                totalAppsCount = state.totalVisibleAppsCount,
                 hapticsEnabled = settings.hapticsEnabled,
                 maxWidthDp = layout.maxHomeContentWidthDp,
                 horizontalPaddingDp = layout.horizontalPaddingDp,
@@ -444,6 +480,8 @@ private fun TopStatusStrip(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
+                .weight(1f)
+                .padding(end = 8.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .combinedClickable(
                     onClick = onOpenDigest,
@@ -461,10 +499,12 @@ private fun TopStatusStrip(
                 },
                 style = MaterialTheme.typography.labelLarge,
                 color = if (focusLockActive || unreadCount > 0 || activeProfile != ActiveScheduleProfile.NONE) {
-                    palette.accent
+                    palette.accentText
                 } else {
                     palette.ink
-                }
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
 
@@ -506,17 +546,20 @@ private fun ClockDashboardCard(
     val fonts = LocalLauncherFonts.current
     val t = state.telemetry
     var dragX by remember { mutableFloatStateOf(0f) }
+    val currentSwipeLeft by rememberUpdatedState(onSwipeLeft)
+    val currentSwipeRight by rememberUpdatedState(onSwipeRight)
+    val swipeThresholdPx = with(LocalDensity.current) { 42.dp.toPx() }
 
     MonoCard(
         modifier = Modifier
             .fillMaxWidth()
-            .pointerInput(Unit) {
+            .pointerInput(swipeThresholdPx) {
                 detectHorizontalDragGestures(
                     onDragStart = { dragX = 0f },
                     onHorizontalDrag = { _, amount -> dragX += amount },
                     onDragEnd = {
-                        if (abs(dragX) > 100f) {
-                            if (dragX < 0f) onSwipeLeft() else onSwipeRight()
+                        if (abs(dragX) > swipeThresholdPx) {
+                            if (dragX < 0f) currentSwipeLeft() else currentSwipeRight()
                         }
                     }
                 )
@@ -585,11 +628,11 @@ private fun ClockDashboardCard(
                     Text(
                         text = "[DIAL]",
                         style = MaterialTheme.typography.labelSmall,
-                        color = palette.accent,
+                        color = palette.accentText,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(3.dp))
+                            .clip(RoundedCornerShape(4.dp))
                             .clickable(onClick = onToggleClockStyle)
-                            .padding(horizontal = 3.dp, vertical = 1.dp)
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
                     )
                 }
             }
@@ -605,12 +648,64 @@ private fun ClockDashboardCard(
 }
 
 @Composable
-private fun TelemetryRow(state: LauncherUiState) {
+private fun TelemetryRow(
+    state: LauncherUiState,
+    hideDuplicatePower: Boolean = false
+) {
     val palette = LocalLauncherPalette.current
     val fonts = LocalLauncherFonts.current
     val t = state.telemetry
     val settings = state.settings
     val focusLockActive = state.focusTimer.isRunning && !state.focusTimer.isBreakPhase && settings.focusLockEnabled
+    val maxBreakText = if (settings.longestBreakMinutes > 0L) {
+        BreakTrackerLogic.formatDuration(settings.longestBreakMinutes)
+    } else {
+        "0M"
+    }
+    val lastBreakText = if (settings.lastBreakMinutes > 0L) {
+        BreakTrackerLogic.formatDuration(settings.lastBreakMinutes)
+    } else {
+        "0M"
+    }
+    val gateLabel = when {
+        focusLockActive -> "FOCUS:ON"
+        state.effectivePolicy.effectiveFrictionMode == FrictionMode.NON_ESSENTIALS -> "GATE:ALL"
+        state.effectivePolicy.effectiveFrictionMode == FrictionMode.SELECTED_ONLY -> "GATE:SEL"
+        else -> "GATE:OFF"
+    }
+    val gateColor = if (state.effectivePolicy.effectiveFrictionMode == FrictionMode.OFF && !focusLockActive) {
+        palette.inkMuted
+    } else {
+        palette.accentText
+    }
+
+    if (hideDuplicatePower) {
+        MonoCard(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "BREAK $maxBreakText // LAST $lastBreakText // RES ${settings.impulsesResistedToday}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.inkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = gateLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = gateColor
+                )
+            }
+        }
+        return
+    }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -662,28 +757,23 @@ private fun TelemetryRow(state: LauncherUiState) {
                     color = palette.inkMuted
                 )
                 Text(
-                    text = when {
-                        focusLockActive -> "FOCUS:ON"
-                        settings.frictionMode == FrictionMode.NON_ESSENTIALS -> "GATE:ALL"
-                        settings.frictionMode == FrictionMode.SELECTED_ONLY -> "GATE:SEL"
-                        else -> "GATE:OFF"
-                    },
+                    text = gateLabel,
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (settings.frictionMode == FrictionMode.OFF && !focusLockActive) palette.inkMuted else palette.accent
+                    color = gateColor
                 )
             }
             Spacer(modifier = Modifier.height(5.dp))
             Text(
-                text = BreakTrackerLogic.formatDuration(settings.longestBreakMinutes),
+                text = maxBreakText,
                 fontFamily = fonts.displayFamily,
                 style = MaterialTheme.typography.headlineMedium,
                 color = palette.ink
             )
             Spacer(modifier = Modifier.height(3.dp))
             Text(
-                text = "RESISTED: ${settings.impulsesResistedToday} // LAST: ${BreakTrackerLogic.formatDuration(settings.lastBreakMinutes)}",
+                text = "RESISTED: ${settings.impulsesResistedToday} // LAST: $lastBreakText",
                 style = MaterialTheme.typography.labelSmall,
-                color = if (settings.impulsesResistedToday > 0) palette.accent else palette.inkMuted,
+                color = if (settings.impulsesResistedToday > 0) palette.accentText else palette.inkMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -732,7 +822,12 @@ private fun EssentialsDeck(
             Text(
                 text = "ESSENTIALS [${state.pinnedApps.size}/${settings.maxPinnedEssentials}]",
                 style = MaterialTheme.typography.labelMedium,
-                color = palette.inkMuted
+                color = palette.inkMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 6.dp)
             )
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 MonoHardwareKey(
@@ -786,6 +881,7 @@ private fun EssentialsDeck(
                                 iconCache = iconCache,
                                 unreadCounts = unreadCounts,
                                 focusLockActive = focusLockActive,
+                                effectiveFrictionMode = state.effectivePolicy.effectiveFrictionMode,
                                 onLaunchApp = onAppClick,
                                 onLongPressApp = onAppLongClick,
                                 onOpenFolder = { onOpenFolder(folder.id) },
@@ -1087,9 +1183,10 @@ private fun EssentialsDeck(
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 state.pinnedApps.forEachIndexed { index, app ->
                     val guarded = FrictionGateLogic.shouldRequireFriction(
-                        app.componentKey,
-                        settings,
-                        focusLockActive
+                        componentKey = app.componentKey,
+                        settings = settings,
+                        focusLockActive = focusLockActive,
+                        effectiveModeOverride = state.effectivePolicy.effectiveFrictionMode
                     )
                     val unread = if (settings.showNotificationDots) unreadCounts[app.packageName] ?: 0 else 0
                     val rowShape = RoundedCornerShape(palette.iconCornerRadius)
@@ -1206,13 +1303,18 @@ private fun BottomHardwareDock(
     ) {
         PixelDivider()
         if (settings.bottomDockMode == BottomDockMode.QUICK_APPS && state.pinnedApps.isNotEmpty()) {
-            val dockApps = state.pinnedApps.take(4)
+            val screenWidthDp = LocalConfiguration.current.screenWidthDp
+            val dockLimit = if (screenWidthDp < 395) 3 else 4
+            val dockApps = state.pinnedApps.take(dockLimit)
+            val focusLockActive = state.focusTimer.isRunning &&
+                !state.focusTimer.isBreakPhase &&
+                settings.focusLockEnabled
             Row(
                 modifier = Modifier
                     .widthIn(max = maxWidthDp.dp)
                     .fillMaxWidth()
                     .padding(horizontal = horizontalPaddingDp.dp, vertical = 9.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 dockApps.forEach { app ->
@@ -1221,6 +1323,12 @@ private fun BottomHardwareDock(
                     } else {
                         0
                     }
+                    val guarded = FrictionGateLogic.shouldRequireFriction(
+                        componentKey = app.componentKey,
+                        settings = settings,
+                        focusLockActive = focusLockActive,
+                        effectiveModeOverride = state.effectivePolicy.effectiveFrictionMode
+                    )
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(palette.iconCornerRadius))
@@ -1244,7 +1352,8 @@ private fun BottomHardwareDock(
                             app = app,
                             iconStyle = settings.iconStyle,
                             iconCache = iconCache,
-                            size = 42.dp,
+                            size = 44.dp,
+                            showGuardedDot = guarded,
                             unreadCount = unread,
                             pixelGridSize = settings.pixelIconGridSize,
                             customGlyphName = settings.customAppGlyphs[app.componentKey],

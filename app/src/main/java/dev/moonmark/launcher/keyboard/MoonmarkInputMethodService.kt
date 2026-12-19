@@ -1,5 +1,6 @@
 package dev.moonmark.launcher.keyboard
 
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -14,9 +15,12 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsetsController
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.view.inputmethod.InputMethodSubtype
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import java.text.BreakIterator
 import dev.moonmark.launcher.MainActivity
 import dev.moonmark.launcher.audio.RetroSoundEngine
 import dev.moonmark.launcher.data.SettingsRepository
@@ -44,6 +48,16 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val settingsRepo by lazy { SettingsRepository(applicationContext) }
     private val soundEngine by lazy { RetroSoundEngine(applicationContext) }
+    private val cachedVibrator: Vibrator? by lazy {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+        }.getOrNull()
+    }
 
     private var settingsJob: Job? = null
     private var latestSettings: LauncherSettings = LauncherSettings()
@@ -52,9 +66,23 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
     private var runtimeState: KeyboardRuntimeState = KeyboardRuntimeState()
     private var currentImeAction: Int = EditorInfo.IME_ACTION_NONE
     private var currentNoEnterAction: Boolean = false
+    private var isPasswordEditor: Boolean = false
+    private var isInputViewVisible: Boolean = false
+    private var manualShiftActive: Boolean = false
+    private var cachedClipAvailable: Boolean = false
+    private var clipboardManager: ClipboardManager? = null
+
+    private val clipChangedListener = ClipboardManager.OnPrimaryClipChangedListener {
+        if (isInputViewVisible) {
+            cachedClipAvailable = !readClipboardText().isNullOrBlank()
+            refreshKeyState()
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
+        clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        runCatching { clipboardManager?.addPrimaryClipChangedListener(clipChangedListener) }
         settingsJob = scope.launch {
             settingsRepo.settingsFlow.collectLatest { settings ->
                 latestSettings = settings
@@ -67,7 +95,10 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
                 runtimeState = runtimeState.copy(
                     showNumberRow = settings.keyboardShowNumberRow,
                     persianDigitsEnabled = settings.keyboardPersianDigits,
-                    enterLabel = KeyboardTextLogic.formatEnterLabel(currentImeAction, runtimeState.language)
+                    enterLabel = KeyboardTextLogic.formatEnterLabel(
+                        if (currentNoEnterAction) EditorInfo.IME_ACTION_NONE else currentImeAction,
+                        runtimeState.language
+                    )
                 )
                 refreshKeyboardAppearance()
             }
@@ -92,9 +123,52 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        isInputViewVisible = true
+        if (!hasSeededLanguage) {
+            syncLanguageFromSubtype(
+                runCatching {
+                    (getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
+                        ?.currentInputMethodSubtype
+                }.getOrNull()
+            )
+        }
         configureForEditor(info)
+        cachedClipAvailable = !readClipboardText().isNullOrBlank()
         keyboardView?.let { ViewCompat.requestApplyInsets(it) }
         refreshKeyboardAppearance()
+    }
+
+    override fun onCurrentInputMethodSubtypeChanged(newSubtype: InputMethodSubtype?) {
+        super.onCurrentInputMethodSubtypeChanged(newSubtype)
+        if (syncLanguageFromSubtype(newSubtype)) {
+            refreshKeyState()
+        }
+    }
+
+    private fun syncLanguageFromSubtype(subtype: InputMethodSubtype?): Boolean {
+        val locale = subtype?.locale?.lowercase().orEmpty()
+        if (locale.isBlank()) return false
+        val target = if (locale.startsWith("fa")) KeyboardLanguage.FA else KeyboardLanguage.EN
+        hasSeededLanguage = true
+        if (target == runtimeState.language) return false
+        runtimeState = runtimeState.copy(
+            language = target,
+            shiftState = ShiftState.OFF,
+            enterLabel = KeyboardTextLogic.formatEnterLabel(
+                if (currentNoEnterAction) EditorInfo.IME_ACTION_NONE else currentImeAction,
+                target
+            )
+        )
+        return true
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        // Hardware keyboard Ctrl+Space toggles EN <-> FA cleanly on tablets/external keyboards
+        if (keyCode == KeyEvent.KEYCODE_SPACE && event?.isCtrlPressed == true) {
+            onActionTriggered(KeyAction.SWITCH_LANGUAGE)
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     /**
@@ -118,6 +192,8 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        isInputViewVisible = false
+        manualShiftActive = false
         keyboardView?.clearActiveGestures()
         super.onFinishInputView(finishingInput)
     }
@@ -131,7 +207,7 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
         candidatesEnd: Int
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
-        if (runtimeState.page == KeyboardPage.ALPHA && runtimeState.shiftState != ShiftState.CAPS_LOCK) {
+        if (!manualShiftActive && runtimeState.page == KeyboardPage.ALPHA && runtimeState.shiftState != ShiftState.CAPS_LOCK) {
             updateAutoCapState()
         }
     }
@@ -144,6 +220,8 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
     }
 
     override fun onDestroy() {
+        isInputViewVisible = false
+        runCatching { clipboardManager?.removePrimaryClipChangedListener(clipChangedListener) }
         settingsJob?.cancel()
         scope.cancel()
         soundEngine.release()
@@ -163,26 +241,36 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
             inputClass == InputType.TYPE_CLASS_PHONE ||
             inputClass == InputType.TYPE_CLASS_DATETIME
 
-        val isSensitiveOrCode = variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+        val isNumericPassword = inputClass == InputType.TYPE_CLASS_NUMBER &&
+            variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
+
+        isPasswordEditor = isNumericPassword ||
+            variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
             variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
-            variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD ||
+            variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+
+        val isSensitiveOrCode = isPasswordEditor ||
             variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
             variation == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS ||
             variation == InputType.TYPE_TEXT_VARIATION_URI
 
         val fieldSupportsCap = inputClass == InputType.TYPE_CLASS_TEXT && !isSensitiveOrCode
         val targetPage = if (isNumericField) KeyboardPage.NUMERIC else KeyboardPage.ALPHA
+        val forceAsciiNumeric = isNumericField
+        manualShiftActive = false
 
         runtimeState = runtimeState.copy(
             page = targetPage,
             showNumberRow = latestSettings.keyboardShowNumberRow,
             persianDigitsEnabled = latestSettings.keyboardPersianDigits,
+            forceAsciiNumeric = forceAsciiNumeric,
             enterLabel = KeyboardTextLogic.formatEnterLabel(
                 if (currentNoEnterAction) EditorInfo.IME_ACTION_NONE else currentImeAction,
                 runtimeState.language
             ),
             fieldSupportsAutoCap = fieldSupportsCap,
-            shiftState = ShiftState.OFF
+            shiftState = ShiftState.OFF,
+            lastShiftTapMs = 0L
         )
         updateAutoCapState()
     }
@@ -200,8 +288,12 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
         val nextShift = if (shouldCap) ShiftState.ONCE else ShiftState.OFF
         if (nextShift != runtimeState.shiftState) {
             runtimeState = runtimeState.copy(shiftState = nextShift)
-            refreshKeyboardAppearance()
+            refreshKeyState()
         }
+    }
+
+    private fun refreshKeyState() {
+        keyboardView?.applyRuntimeState(runtimeState, cachedClipAvailable)
     }
 
     private fun refreshKeyboardAppearance() {
@@ -221,12 +313,14 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
             liteMode = latestSettings.litePerformanceMode
         )
 
-        val clipAvailable = !readClipboardText().isNullOrBlank()
-        keyboardView?.applyConfig(visual, runtimeState, clipAvailable)
+        keyboardView?.applyConfig(visual, runtimeState, cachedClipAvailable)
 
         // Blend system navigation bar seamlessly with MOONMARK theme
         val palette = paletteFor(visual.themeId, visual.contrast)
         window?.window?.let { win ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                win.isNavigationBarContrastEnforced = false
+            }
             @Suppress("DEPRECATION")
             win.navigationBarColor = palette.background.toArgb()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -252,11 +346,7 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
 
     override fun onKeyFeedback(isAction: Boolean) {
         if (latestSettings.keyboardSoundEnabled) {
-            if (isAction) {
-                soundEngine.playConfirm(true)
-            } else {
-                soundEngine.playKeyClick(true)
-            }
+            soundEngine.playKeyClick(true)
         }
         if (latestSettings.keyboardHapticsEnabled) {
             performKeyHaptic(strong = isAction)
@@ -268,8 +358,9 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
         ic.commitText(text, 1)
         val nextShift = KeyboardTextLogic.shiftAfterCharacterCommitted(runtimeState.shiftState)
         if (nextShift != runtimeState.shiftState) {
-            runtimeState = runtimeState.copy(shiftState = nextShift)
-            refreshKeyboardAppearance()
+            manualShiftActive = false
+            runtimeState = runtimeState.copy(shiftState = nextShift, lastShiftTapMs = 0L)
+            refreshKeyState()
         }
     }
 
@@ -284,8 +375,9 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
                     lastTapMs = runtimeState.lastShiftTapMs,
                     nowMs = nowMs
                 )
+                manualShiftActive = next == ShiftState.ONCE
                 runtimeState = runtimeState.copy(shiftState = next, lastShiftTapMs = nowMs)
-                refreshKeyboardAppearance()
+                refreshKeyState()
             }
 
             KeyAction.SPACE -> {
@@ -299,13 +391,20 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
                             nowMs = nowMs
                         )
                     ) {
-                        ic.deleteSurroundingText(1, 0)
-                        ic.commitText(". ", 1)
+                        ic.beginBatchEdit()
+                        try {
+                            ic.deleteSurroundingText(1, 0)
+                            ic.commitText(". ", 1)
+                        } finally {
+                            ic.endBatchEdit()
+                        }
                         runtimeState = runtimeState.copy(lastSpaceTapMs = 0L)
+                        manualShiftActive = false
                         updateAutoCapState()
                     } else {
                         ic.commitText(" ", 1)
                         runtimeState = runtimeState.copy(lastSpaceTapMs = nowMs)
+                        manualShiftActive = false
                         updateAutoCapState()
                     }
                 }
@@ -340,23 +439,23 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
                     )
                 )
                 updateAutoCapState()
-                refreshKeyboardAppearance()
+                refreshKeyState()
             }
 
             KeyAction.SWITCH_PAGE_ALPHA -> {
                 runtimeState = runtimeState.copy(page = KeyboardPage.ALPHA, shiftState = ShiftState.OFF)
                 updateAutoCapState()
-                refreshKeyboardAppearance()
+                refreshKeyState()
             }
 
             KeyAction.SWITCH_PAGE_SYMBOLS_1 -> {
                 runtimeState = runtimeState.copy(page = KeyboardPage.SYMBOLS_1)
-                refreshKeyboardAppearance()
+                refreshKeyState()
             }
 
             KeyAction.SWITCH_PAGE_SYMBOLS_2 -> {
                 runtimeState = runtimeState.copy(page = KeyboardPage.SYMBOLS_2)
-                refreshKeyboardAppearance()
+                refreshKeyState()
             }
 
             KeyAction.TOGGLE_PIXEL_PANEL -> {
@@ -366,12 +465,12 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
                     KeyboardPage.PIXEL_SYMBOLS
                 }
                 runtimeState = runtimeState.copy(page = nextPage)
-                refreshKeyboardAppearance()
+                refreshKeyState()
             }
 
             KeyAction.TOGGLE_PERSIAN_DIGITS -> {
                 runtimeState = runtimeState.copy(persianDigitsEnabled = !runtimeState.persianDigitsEnabled)
-                refreshKeyboardAppearance()
+                refreshKeyState()
             }
 
             KeyAction.CURSOR_LEFT -> onCursorMove(-1)
@@ -386,7 +485,11 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
 
             KeyAction.OPEN_SETTINGS -> {
                 val intent = Intent(applicationContext, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    )
                     putExtra(MainActivity.EXTRA_OPEN_SETTINGS, true)
                 }
                 runCatching { startActivity(intent) }
@@ -402,24 +505,42 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
         if (!selected.isNullOrEmpty()) {
             ic.commitText("", 1)
         } else {
-            val before = ic.getTextBeforeCursor(2, 0)?.toString().orEmpty()
+            // Read enough trailing UTF-16 code units to handle variation selectors, flags & long ZWJ emoji sequences
+            val rawBefore = ic.getTextBeforeCursor(32, 0)?.toString().orEmpty()
+            val before = if (rawBefore.isNotEmpty() && Character.isLowSurrogate(rawBefore[0])) {
+                rawBefore.substring(1)
+            } else {
+                rawBefore
+            }
             if (before.isEmpty()) {
                 sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
             } else {
-                // Respect surrogate pairs (emoji!) cleanly when deleting
-                val deleteCount = if (before.length >= 2 && Character.isLowSurrogate(before.last())) 2 else 1
+                val bi = BreakIterator.getCharacterInstance()
+                bi.setText(before)
+                val end = bi.last()
+                val prev = bi.previous()
+                val deleteCount = if (prev != BreakIterator.DONE && end > prev) (end - prev) else 1
                 ic.deleteSurroundingText(deleteCount, 0)
             }
         }
+        manualShiftActive = false
         updateAutoCapState()
     }
 
     override fun onBackspaceDeleteWord() {
         val ic = currentInputConnection ?: return
+        val selected = ic.getSelectedText(0)
+        if (!selected.isNullOrEmpty()) {
+            ic.commitText("", 1)
+            manualShiftActive = false
+            updateAutoCapState()
+            return
+        }
         val before = ic.getTextBeforeCursor(64, 0)?.toString().orEmpty()
         val len = KeyboardTextLogic.computeWordDeleteLength(before)
         if (len > 0) {
             ic.deleteSurroundingText(len, 0)
+            manualShiftActive = false
             updateAutoCapState()
         }
     }
@@ -439,13 +560,35 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
     override fun onSelectPixelCategory(category: PixelSymbolCategory) {
         if (runtimeState.pixelCategory != category) {
             runtimeState = runtimeState.copy(pixelCategory = category)
-            refreshKeyboardAppearance()
+            refreshKeyState()
+        }
+    }
+
+    override fun onSwitchToNextIme() {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                switchToNextInputMethod(false)
+            } else {
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                @Suppress("DEPRECATION")
+                imm?.showInputMethodPicker()
+            }
         }
     }
 
     private fun readClipboardText(): String? {
+        if (isPasswordEditor || !isInputViewVisible) return null
         return runCatching {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+            val cm = clipboardManager ?: getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+            val desc = cm.primaryClipDescription
+            val sensitiveKey = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ClipDescription.EXTRA_IS_SENSITIVE
+            } else {
+                "android.content.extra.IS_SENSITIVE"
+            }
+            if (desc?.extras?.getBoolean(sensitiveKey, false) == true) {
+                return null
+            }
             val clip = cm.primaryClip ?: return null
             if (clip.itemCount <= 0) return null
             clip.getItemAt(0).coerceToText(applicationContext)?.toString()?.take(2000)
@@ -454,16 +597,17 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
 
     private fun performKeyHaptic(strong: Boolean) {
         runCatching {
-            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-                vm?.defaultVibrator
-            } else {
-                @Suppress("DEPRECATION")
-                getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-            } ?: return
+            val vibrator = cachedVibrator ?: return
             if (!vibrator.hasVibrator()) return
-            val durationMs = if (strong) 18L else 9L
-            vibrator.vibrate(VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE))
+            val effect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                VibrationEffect.createPredefined(
+                    if (strong) VibrationEffect.EFFECT_CLICK else VibrationEffect.EFFECT_TICK
+                )
+            } else {
+                val durationMs = if (strong) 15L else 8L
+                VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE)
+            }
+            vibrator.vibrate(effect)
         }
     }
 }

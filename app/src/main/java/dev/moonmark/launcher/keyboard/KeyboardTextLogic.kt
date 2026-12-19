@@ -25,7 +25,7 @@ object KeyboardTextLogic {
         return when (current) {
             ShiftState.OFF -> ShiftState.ONCE
             ShiftState.ONCE -> {
-                if (nowMs - lastTapMs in 1L..DOUBLE_TAP_SHIFT_WINDOW_MS) {
+                if (lastTapMs > 0L && (nowMs - lastTapMs) in 0L..DOUBLE_TAP_SHIFT_WINDOW_MS) {
                     ShiftState.CAPS_LOCK
                 } else {
                     ShiftState.OFF
@@ -61,7 +61,6 @@ object KeyboardTextLogic {
         lastSpaceTapMs: Long,
         nowMs: Long
     ): Boolean {
-        if (language != KeyboardLanguage.EN) return false
         if (nowMs - lastSpaceTapMs !in 1L..DOUBLE_SPACE_PERIOD_WINDOW_MS) return false
         if (textBeforeCursor.length < 2) return false
         if (!textBeforeCursor.endsWith(" ")) return false
@@ -83,8 +82,8 @@ object KeyboardTextLogic {
         if (i == 0) return textBeforeCursor.length
         // Delete word characters (letters, digits, Persian marks, ZWNJ) or single punctuation block
         val isWordChar: (Char) -> Boolean = { c ->
-            c.isLetterOrDigit() || c == '\u200C' || c == '_' || c == '\'' ||
-                (c.code in 0x064B..0x065F) // Arabic/Persian harakat
+            c.isLetterOrDigit() || c == '\u200C' || c == '\u200D' || c == '_' || c == '\'' ||
+                c == '\u0670' || (c.code in 0x064B..0x065F) // Arabic/Persian harakat & superscript alef
         }
         val targetWord = isWordChar(textBeforeCursor[i - 1])
         while (i > 0 && !textBeforeCursor[i - 1].isWhitespace() && isWordChar(textBeforeCursor[i - 1]) == targetWord) {
@@ -99,6 +98,7 @@ object KeyboardTextLogic {
     const val ACTION_SEND = 4
     const val ACTION_NEXT = 5
     const val ACTION_DONE = 6
+    const val ACTION_PREVIOUS = 7
 
     fun formatEnterLabel(imeAction: Int, language: KeyboardLanguage): String {
         val isFa = language == KeyboardLanguage.FA
@@ -108,6 +108,7 @@ object KeyboardTextLogic {
             ACTION_GO -> if (isFa) "برو" else "GO"
             ACTION_NEXT -> if (isFa) "بعدی" else "NEXT"
             ACTION_DONE -> if (isFa) "تایید" else "DONE"
+            ACTION_PREVIOUS -> if (isFa) "قبلی" else "PREV"
             else -> "↵"
         }
     }

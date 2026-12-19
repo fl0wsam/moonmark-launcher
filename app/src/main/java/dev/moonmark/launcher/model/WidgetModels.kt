@@ -3,6 +3,7 @@ package dev.moonmark.launcher.model
 import androidx.compose.runtime.Immutable
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
+import java.util.Locale
 
 enum class HomeWidgetType(
     val displayName: String,
@@ -76,50 +77,28 @@ object HabitCodec {
     fun encode(items: List<HabitItem>): String {
         if (items.isEmpty()) return ""
         return items.joinToString(RECORD_SEP.toString()) { item ->
-            val dates = item.completedDates.sorted().takeLast(60).joinToString(",")
-            "${escape(item.id)}$FIELD_SEP${escape(item.title)}$FIELD_SEP$dates$FIELD_SEP${item.createdAt}"
+            val dates = item.completedDates
+                .filter { it.isNotBlank() && ',' !in it && '\t' !in it && '\n' !in it && '\r' !in it }
+                .sorted()
+                .takeLast(120)
+                .joinToString(",")
+            "${CodecText.escape(item.id)}$FIELD_SEP${CodecText.escape(item.title)}$FIELD_SEP$dates$FIELD_SEP${item.createdAt}"
         }
     }
 
     fun decode(raw: String): List<HabitItem> {
-        if (raw.isBlank()) return emptyList()
-        return raw.split(RECORD_SEP)
-            .filter { it.isNotBlank() }
+        return CodecText.splitLines(raw)
             .mapNotNull { line ->
                 val parts = line.split(FIELD_SEP, limit = 4)
                 if (parts.size < 4) return@mapNotNull null
                 val dates = parts[2].split(",").filter { it.isNotBlank() }.toSet()
                 HabitItem(
-                    id = unescape(parts[0]),
-                    title = unescape(parts[1]),
+                    id = CodecText.unescape(parts[0]),
+                    title = CodecText.unescape(parts[1]),
                     completedDates = dates,
                     createdAt = parts[3].toLongOrNull() ?: 0L
                 )
             }
-    }
-
-    private fun escape(value: String): String =
-        value.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "")
-
-    private fun unescape(value: String): String {
-        val sb = StringBuilder(value.length)
-        var i = 0
-        while (i < value.length) {
-            val ch = value[i]
-            if (ch == '\\' && i + 1 < value.length) {
-                when (value[i + 1]) {
-                    '\\' -> sb.append('\\')
-                    't' -> sb.append('\t')
-                    'n' -> sb.append('\n')
-                    else -> sb.append(value[i + 1])
-                }
-                i += 2
-            } else {
-                sb.append(ch)
-                i++
-            }
-        }
-        return sb.toString()
     }
 }
 
@@ -289,7 +268,7 @@ data class FocusTimerSnapshot(
         get() {
             val mins = (remainingSeconds / 60).coerceAtLeast(0)
             val secs = (remainingSeconds % 60).coerceAtLeast(0)
-            return String.format("%02d:%02d", mins, secs)
+            return String.format(Locale.US, "%02d:%02d", mins, secs)
         }
 
     val progress: Float

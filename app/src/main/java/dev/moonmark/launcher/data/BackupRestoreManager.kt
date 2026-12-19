@@ -21,17 +21,20 @@ import dev.moonmark.launcher.model.KeyboardLanguage
 import dev.moonmark.launcher.model.LauncherIconStyle
 import dev.moonmark.launcher.model.LauncherSettings
 import dev.moonmark.launcher.model.PinnedShortcutCodec
+import dev.moonmark.launcher.model.SimpleJson
 import dev.moonmark.launcher.model.WallpaperStyle
 import dev.moonmark.launcher.theme.LauncherThemeId
 import dev.moonmark.launcher.theme.PixelFontChoice
 
 /**
  * Pure-Kotlin, dependency-free JSON serializer & parser for full MOONMARK configuration backups
- * (100% JVM unit-testable with zero external JSON libraries).
+ * powered by [SimpleJson] (100% JVM unit-testable with zero external JSON libraries).
  */
 object LauncherBackupCodec {
 
     private const val SCHEMA_VERSION = 2
+    private const val MAX_COMPONENTS = 500
+    const val MAX_IMPORT_BYTES = 2 * 1024 * 1024
 
     fun exportToJson(settings: LauncherSettings): String {
         val entries = linkedMapOf<String, String>(
@@ -134,62 +137,114 @@ object LauncherBackupCodec {
 
     fun importFromJson(rawJson: String, base: LauncherSettings = LauncherSettings()): Result<LauncherSettings> =
         runCatching {
-            val fields = parseFlatJsonObject(rawJson)
-            val version = fields["schemaVersion"]?.toIntOrNull()
+            require(rawJson.length <= MAX_IMPORT_BYTES) { "BACKUP TOO LARGE" }
+            val fields = SimpleJson.parseObject(rawJson)
+            val version = (fields["schemaVersion"] as? Number)?.toInt()
                 ?: error("MISSING SCHEMA VERSION")
             require(version in 1..SCHEMA_VERSION) { "UNSUPPORTED SCHEMA V$version" }
 
-            fun str(key: String, fallback: String): String = fields[key] ?: fallback
+            fun str(key: String, fallback: String): String =
+                (fields[key] as? String) ?: fallback
             fun bool(key: String, fallback: Boolean): Boolean =
-                fields[key]?.toBooleanStrictOrNull() ?: fallback
-            fun int(key: String, fallback: Int): Int = fields[key]?.toIntOrNull() ?: fallback
-            fun dbl(key: String, fallback: Double): Double = fields[key]?.toDoubleOrNull() ?: fallback
+                (fields[key] as? Boolean)
+                    ?: (fields[key] as? String)?.toBooleanStrictOrNull()
+                    ?: fallback
+            fun int(key: String, fallback: Int): Int =
+                (fields[key] as? Number)?.toInt()
+                    ?: (fields[key] as? String)?.toIntOrNull()
+                    ?: fallback
+            fun dbl(key: String, fallback: Double): Double =
+                (fields[key] as? Number)?.toDouble()?.takeIf { it.isFinite() }
+                    ?: (fields[key] as? String)?.toDoubleOrNull()?.takeIf { it.isFinite() }
+                    ?: fallback
 
-            val widgetsRaw = str("enabledWidgets", "")
-            val parsedWidgets = if (widgetsRaw.isBlank()) {
-                base.enabledWidgets
+            val parsedWidgets = if (fields.containsKey("enabledWidgets") && fields["enabledWidgets"] is String) {
+                val widgetsRaw = fields["enabledWidgets"] as String
+                if (widgetsRaw.isBlank()) base.enabledWidgets
+                else widgetsRaw.split(",").mapNotNull { enumOrNull<HomeWidgetType>(it) }.distinct().ifEmpty { base.enabledWidgets }
             } else {
-                widgetsRaw.split(",").mapNotNull { enumOrNull<HomeWidgetType>(it) }
-                    .ifEmpty { base.enabledWidgets }
+                base.enabledWidgets
             }
 
-            val pinned = str("pinnedComponents", "")
-                .split("\n").filter { it.isNotBlank() }
-            val guarded = str("guardedComponents", "")
-                .split("\n").filter { it.isNotBlank() }.toSet()
-            val hidden = str("hiddenComponents", "")
-                .split("\n").filter { it.isNotBlank() }.toSet()
+            val pinned = if (fields["pinnedComponents"] is String) {
+                (fields["pinnedComponents"] as String)
+                    .split("\n").map { it.trimEnd('\r') }.filter { it.isNotBlank() }.take(MAX_COMPONENTS)
+            } else base.pinnedComponents
+
+            val guarded = if (fields["guardedComponents"] is String) {
+                (fields["guardedComponents"] as String)
+                    .split("\n").map { it.trimEnd('\r') }.filter { it.isNotBlank() }.take(MAX_COMPONENTS).toSet()
+            } else base.guardedComponents
+
+            val hidden = if (fields["hiddenComponents"] is String) {
+                (fields["hiddenComponents"] as String)
+                    .split("\n").map { it.trimEnd('\r') }.filter { it.isNotBlank() }.take(MAX_COMPONENTS).toSet()
+            } else base.hiddenComponents
+
+            val folders = if (fields["folders"] is String) {
+                HomeFolderCodec.decode(fields["folders"] as String)
+            } else base.folders
+
+            val appAliases = if (fields["appAliases"] is String) {
+                AppAliasCodec.decode(fields["appAliases"] as String)
+            } else base.appAliases
+
+            val customAppGlyphs = if (fields["customAppGlyphs"] is String) {
+                AppAliasCodec.decode(fields["customAppGlyphs"] as String)
+            } else base.customAppGlyphs
+
+            val habits = if (fields["habits"] is String) {
+                HabitCodec.decode(fields["habits"] as String)
+            } else base.habits
+
+            val checklistItems = if (fields["checklistItems"] is String) {
+                ChecklistCodec.decode(fields["checklistItems"] as String)
+            } else base.checklistItems
+
+            val aiServices = if (fields["aiServices"] is String) {
+                AiQuotaCodec.decode(fields["aiServices"] as String)
+            } else base.aiServices
+
+            val pinnedShortcuts = if (fields["pinnedShortcuts"] is String) {
+                PinnedShortcutCodec.decode(fields["pinnedShortcuts"] as String)
+            } else base.pinnedShortcuts
+
+            val rawSyncUrl = str("aiQuotaSyncUrl", base.aiQuotaSyncUrl).trim()
+            val safeSyncUrl = if (rawSyncUrl.isEmpty() || SafeHttp.isValidHttpsUrl(rawSyncUrl)) rawSyncUrl else ""
+
+            val lat = dbl("weatherLatitude", base.weatherLatitude).coerceIn(-90.0, 90.0)
+            val lon = dbl("weatherLongitude", base.weatherLongitude).coerceIn(-180.0, 180.0)
 
             base.copy(
-                themeId = enumOrDefault(fields["themeId"], base.themeId),
-                displayFont = enumOrDefault(fields["displayFont"], base.displayFont),
-                bodyFont = enumOrDefault(fields["bodyFont"], base.bodyFont),
-                iconStyle = enumOrDefault(fields["iconStyle"], base.iconStyle),
+                themeId = enumOrDefault(fields["themeId"] as? String, base.themeId),
+                displayFont = enumOrDefault(fields["displayFont"] as? String, base.displayFont),
+                bodyFont = enumOrDefault(fields["bodyFont"] as? String, base.bodyFont),
+                iconStyle = enumOrDefault(fields["iconStyle"] as? String, base.iconStyle),
                 pixelIconGridSize = int("pixelIconGridSize", base.pixelIconGridSize).coerceIn(12, 24),
                 essentialsColumns = int("essentialsColumns", base.essentialsColumns).coerceIn(3, 5),
-                displayContrast = enumOrDefault(fields["displayContrast"], base.displayContrast),
-                dotGridDensity = enumOrDefault(fields["dotGridDensity"], base.dotGridDensity),
-                homeLayoutMode = enumOrDefault(fields["homeLayoutMode"], base.homeLayoutMode),
+                displayContrast = enumOrDefault(fields["displayContrast"] as? String, base.displayContrast),
+                dotGridDensity = enumOrDefault(fields["dotGridDensity"] as? String, base.dotGridDensity),
+                homeLayoutMode = enumOrDefault(fields["homeLayoutMode"] as? String, base.homeLayoutMode),
                 pinnedComponents = pinned,
                 guardedComponents = guarded,
                 hiddenComponents = hidden,
-                folders = HomeFolderCodec.decode(str("folders", "")),
-                appAliases = AppAliasCodec.decode(str("appAliases", "")),
-                customAppGlyphs = AppAliasCodec.decode(str("customAppGlyphs", "")),
+                folders = folders,
+                appAliases = appAliases,
+                customAppGlyphs = customAppGlyphs,
                 showNotificationDots = bool("showNotificationDots", base.showNotificationDots),
-                frictionMode = enumOrDefault(fields["frictionMode"], base.frictionMode),
+                frictionMode = enumOrDefault(fields["frictionMode"] as? String, base.frictionMode),
                 frictionCodeLength = int("frictionCodeLength", base.frictionCodeLength).coerceIn(4, 8),
                 frictionCooldownSeconds = int("frictionCooldownSeconds", base.frictionCooldownSeconds).coerceIn(0, 10),
                 intentBudgetEnabled = bool("intentBudgetEnabled", base.intentBudgetEnabled),
-                defaultBudgetMinutes = int("defaultBudgetMinutes", base.defaultBudgetMinutes),
+                defaultBudgetMinutes = int("defaultBudgetMinutes", base.defaultBudgetMinutes).coerceIn(1, 180),
                 workProfileEnabled = bool("workProfileEnabled", base.workProfileEnabled),
                 workStartMinute = int("workStartMinute", base.workStartMinute).coerceIn(0, 1439),
                 workEndMinute = int("workEndMinute", base.workEndMinute).coerceIn(0, 1439),
-                workThemeId = enumOrDefault(fields["workThemeId"], base.workThemeId),
+                workThemeId = enumOrDefault(fields["workThemeId"] as? String, base.workThemeId),
                 nightDetoxEnabled = bool("nightDetoxEnabled", base.nightDetoxEnabled),
                 nightDetoxStartMinute = int("nightDetoxStartMinute", base.nightDetoxStartMinute).coerceIn(0, 1439),
                 nightDetoxEndMinute = int("nightDetoxEndMinute", base.nightDetoxEndMinute).coerceIn(0, 1439),
-                nightDetoxThemeId = enumOrDefault(fields["nightDetoxThemeId"], base.nightDetoxThemeId),
+                nightDetoxThemeId = enumOrDefault(fields["nightDetoxThemeId"] as? String, base.nightDetoxThemeId),
                 use24HourClock = bool("use24HourClock", base.use24HourClock),
                 showClockWidget = bool("showClockWidget", base.showClockWidget),
                 showTelemetryWidget = bool("showTelemetryWidget", base.showTelemetryWidget),
@@ -198,134 +253,59 @@ object LauncherBackupCodec {
                 showPixelGridOverlay = bool("showPixelGridOverlay", base.showPixelGridOverlay),
                 autoFocusSearchInDrawer = bool("autoFocusSearchInDrawer", base.autoFocusSearchInDrawer),
                 autoLaunchSingleMatch = bool("autoLaunchSingleMatch", base.autoLaunchSingleMatch),
-                swipeDownAction = enumOrDefault(fields["swipeDownAction"], base.swipeDownAction),
-                doubleTapAction = enumOrDefault(fields["doubleTapAction"], base.doubleTapAction),
-                swipeLeftAction = enumOrDefault(fields["swipeLeftAction"], base.swipeLeftAction),
-                swipeRightAction = enumOrDefault(fields["swipeRightAction"], base.swipeRightAction),
+                swipeDownAction = enumOrDefault(fields["swipeDownAction"] as? String, base.swipeDownAction),
+                doubleTapAction = enumOrDefault(fields["doubleTapAction"] as? String, base.doubleTapAction),
+                swipeLeftAction = enumOrDefault(fields["swipeLeftAction"] as? String, base.swipeLeftAction),
+                swipeRightAction = enumOrDefault(fields["swipeRightAction"] as? String, base.swipeRightAction),
                 hapticsEnabled = bool("hapticsEnabled", base.hapticsEnabled),
                 retroSoundsEnabled = bool("retroSoundsEnabled", base.retroSoundsEnabled),
                 litePerformanceMode = bool("litePerformanceMode", base.litePerformanceMode),
-                weatherCity = str("weatherCity", base.weatherCity),
-                weatherLatitude = dbl("weatherLatitude", base.weatherLatitude),
-                weatherLongitude = dbl("weatherLongitude", base.weatherLongitude),
+                weatherCity = str("weatherCity", base.weatherCity).take(64),
+                weatherLatitude = lat,
+                weatherLongitude = lon,
                 weatherUseFahrenheit = bool("weatherUseFahrenheit", base.weatherUseFahrenheit),
-                worldClockZoneId = str("worldClockZoneId", base.worldClockZoneId),
-                worldClockCode = str("worldClockCode", base.worldClockCode),
-                habits = HabitCodec.decode(str("habits", "")),
-                countdownTitle = str("countdownTitle", base.countdownTitle),
-                countdownTargetIsoDate = str("countdownTargetIsoDate", base.countdownTargetIsoDate),
+                worldClockZoneId = str("worldClockZoneId", base.worldClockZoneId).take(64),
+                worldClockCode = str("worldClockCode", base.worldClockCode).take(8),
+                habits = habits,
+                countdownTitle = str("countdownTitle", base.countdownTitle).take(64),
+                countdownTargetIsoDate = str("countdownTargetIsoDate", base.countdownTargetIsoDate).take(16),
                 dailyStepGoal = int("dailyStepGoal", base.dailyStepGoal).coerceIn(1000, 50000),
                 focusMinutes = int("focusMinutes", base.focusMinutes).coerceIn(5, 90),
                 focusLockEnabled = bool("focusLockEnabled", base.focusLockEnabled),
-                checklistItems = ChecklistCodec.decode(str("checklistItems", "")),
-                aiServices = AiQuotaCodec.decode(str("aiServices", "")),
-                aiQuotaSyncUrl = str("aiQuotaSyncUrl", base.aiQuotaSyncUrl),
-                wallpaperStyle = enumOrDefault(fields["wallpaperStyle"], base.wallpaperStyle),
-                homeBackdropMode = enumOrDefault(fields["homeBackdropMode"], base.homeBackdropMode),
+                checklistItems = checklistItems,
+                aiServices = aiServices,
+                aiQuotaSyncUrl = safeSyncUrl,
+                wallpaperStyle = enumOrDefault(fields["wallpaperStyle"] as? String, base.wallpaperStyle),
+                homeBackdropMode = enumOrDefault(fields["homeBackdropMode"] as? String, base.homeBackdropMode),
                 wallpaperShowFrameMarks = bool("wallpaperShowFrameMarks", base.wallpaperShowFrameMarks),
                 wallpaperInteractiveRipples = bool("wallpaperInteractiveRipples", base.wallpaperInteractiveRipples),
                 wallpaperAutoSyncStatic = bool("wallpaperAutoSyncStatic", base.wallpaperAutoSyncStatic),
-                keyboardDefaultLanguage = enumOrDefault(fields["keyboardDefaultLanguage"], base.keyboardDefaultLanguage),
+                keyboardDefaultLanguage = enumOrDefault(fields["keyboardDefaultLanguage"] as? String, base.keyboardDefaultLanguage),
                 keyboardShowNumberRow = bool("keyboardShowNumberRow", base.keyboardShowNumberRow),
                 keyboardPersianDigits = bool("keyboardPersianDigits", base.keyboardPersianDigits),
-                keyboardHeightPreset = enumOrDefault(fields["keyboardHeightPreset"], base.keyboardHeightPreset),
+                keyboardHeightPreset = enumOrDefault(fields["keyboardHeightPreset"] as? String, base.keyboardHeightPreset),
                 keyboardSoundEnabled = bool("keyboardSoundEnabled", base.keyboardSoundEnabled),
                 keyboardHapticsEnabled = bool("keyboardHapticsEnabled", base.keyboardHapticsEnabled),
                 keyboardShowDotBackdrop = bool("keyboardShowDotBackdrop", base.keyboardShowDotBackdrop),
                 keyboardAutoCapitalize = bool("keyboardAutoCapitalize", base.keyboardAutoCapitalize),
-                calendarDisplayMode = enumOrDefault(fields["calendarDisplayMode"], base.calendarDisplayMode),
+                calendarDisplayMode = enumOrDefault(fields["calendarDisplayMode"] as? String, base.calendarDisplayMode),
                 systemThemeSyncEnabled = bool("systemThemeSyncEnabled", base.systemThemeSyncEnabled),
-                systemDayThemeId = enumOrDefault(fields["systemDayThemeId"], base.systemDayThemeId),
-                systemNightThemeId = enumOrDefault(fields["systemNightThemeId"], base.systemNightThemeId),
+                systemDayThemeId = enumOrDefault(fields["systemDayThemeId"] as? String, base.systemDayThemeId),
+                systemNightThemeId = enumOrDefault(fields["systemNightThemeId"] as? String, base.systemNightThemeId),
                 preferNativeMonochromeIcons = bool("preferNativeMonochromeIcons", base.preferNativeMonochromeIcons),
                 dynamicIconsEnabled = bool("dynamicIconsEnabled", base.dynamicIconsEnabled),
-                selectedIconPackPackage = str("selectedIconPackPackage", base.selectedIconPackPackage),
-                bottomDockMode = enumOrDefault(fields["bottomDockMode"], base.bottomDockMode),
-                homePressAction = enumOrDefault(fields["homePressAction"], base.homePressAction),
-                pinnedShortcuts = PinnedShortcutCodec.decode(str("pinnedShortcuts", "")),
-                homeClockStyle = enumOrDefault(fields["homeClockStyle"], base.homeClockStyle),
-                lunarDialFaceMode = enumOrDefault(fields["lunarDialFaceMode"], base.lunarDialFaceMode),
+                selectedIconPackPackage = str("selectedIconPackPackage", base.selectedIconPackPackage).take(128),
+                bottomDockMode = enumOrDefault(fields["bottomDockMode"] as? String, base.bottomDockMode),
+                homePressAction = enumOrDefault(fields["homePressAction"] as? String, base.homePressAction),
+                pinnedShortcuts = pinnedShortcuts,
+                homeClockStyle = enumOrDefault(fields["homeClockStyle"] as? String, base.homeClockStyle),
+                lunarDialFaceMode = enumOrDefault(fields["lunarDialFaceMode"] as? String, base.lunarDialFaceMode),
                 hasCompletedSetupWizard = true,
                 hasSeededDefaults = true
             )
         }
 
-    private fun quote(value: String): String {
-        val sb = StringBuilder(value.length + 2)
-        sb.append('"')
-        for (c in value) {
-            when (c) {
-                '\\' -> sb.append("\\\\")
-                '"' -> sb.append("\\\"")
-                '\n' -> sb.append("\\n")
-                '\r' -> sb.append("\\r")
-                '\t' -> sb.append("\\t")
-                else -> sb.append(c)
-            }
-        }
-        sb.append('"')
-        return sb.toString()
-    }
-
-    private fun parseFlatJsonObject(raw: String): Map<String, String> {
-        val s = raw.trim()
-        require(s.startsWith("{") && s.endsWith("}")) { "INVALID JSON OBJECT" }
-        val result = LinkedHashMap<String, String>()
-        var i = 1
-        val n = s.length - 1
-
-        fun skipWs() {
-            while (i < n && s[i].isWhitespace()) i++
-        }
-
-        fun readQuotedString(): String {
-            require(i < n && s[i] == '"') { "EXPECTED QUOTE AT $i" }
-            i++
-            val sb = StringBuilder()
-            while (i < n) {
-                val c = s[i++]
-                if (c == '\\' && i < n) {
-                    when (val esc = s[i++]) {
-                        '"' -> sb.append('"')
-                        '\\' -> sb.append('\\')
-                        '/' -> sb.append('/')
-                        'n' -> sb.append('\n')
-                        'r' -> sb.append('\r')
-                        't' -> sb.append('\t')
-                        else -> sb.append(esc)
-                    }
-                } else if (c == '"') {
-                    return sb.toString()
-                } else {
-                    sb.append(c)
-                }
-            }
-            error("UNTERMINATED JSON STRING")
-        }
-
-        while (i < n) {
-            skipWs()
-            if (i >= n) break
-            if (s[i] == ',') {
-                i++
-                continue
-            }
-            val key = readQuotedString()
-            skipWs()
-            require(i < n && s[i] == ':') { "EXPECTED COLON AFTER $key" }
-            i++
-            skipWs()
-            val value = if (i < n && s[i] == '"') {
-                readQuotedString()
-            } else {
-                val start = i
-                while (i < n && s[i] != ',' && !s[i].isWhitespace()) i++
-                s.substring(start, i)
-            }
-            result[key] = value
-        }
-        return result
-    }
+    private fun quote(value: String): String = SimpleJson.quote(value)
 
     private inline fun <reified T : Enum<T>> enumOrNull(raw: String?): T? =
         if (raw.isNullOrBlank()) null else runCatching { enumValueOf<T>(raw) }.getOrNull()

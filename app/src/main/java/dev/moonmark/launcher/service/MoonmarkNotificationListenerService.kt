@@ -16,6 +16,9 @@ import dev.moonmark.launcher.model.AiQuotaLogic
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import java.lang.ref.WeakReference
+import java.util.concurrent.ConcurrentHashMap
 
 @Immutable
 data class MediaPlaybackSnapshot(
@@ -60,10 +63,12 @@ object NotificationDigestAggregator {
     fun aggregate(
         records: List<RawNotificationRecord>,
         excludedPackage: String,
+        excludedPackages: Set<String> = emptySet(),
         isConnected: Boolean = true
     ): NotificationDigestSnapshot {
         val eligible = records.filter { rec ->
             rec.packageName != excludedPackage &&
+                rec.packageName !in excludedPackages &&
                 !rec.isOngoing &&
                 !rec.isGroupSummary
         }
@@ -110,8 +115,43 @@ object NotificationDigestBridge {
     private val _state = MutableStateFlow(NotificationDigestSnapshot())
     val state: StateFlow<NotificationDigestSnapshot> = _state.asStateFlow()
 
+    @Volatile
+    private var vaultedPackages: Set<String> = emptySet()
+
+    @Volatile
+    private var refreshCallback: WeakReference<() -> Unit>? = null
+
+    internal fun attachRefreshCallback(cb: (() -> Unit)?) {
+        refreshCallback = cb?.let { WeakReference(it) }
+    }
+
+    fun setVaultedPackages(packages: Set<String>) {
+        val previous = vaultedPackages
+        vaultedPackages = packages
+        if (packages.isNotEmpty()) {
+            _state.update { cur ->
+                val filteredSummaries = cur.summaries.filterNot { it.packageName in packages }
+                val filteredCounts = cur.countsByPackage.filterKeys { it !in packages }
+                cur.copy(
+                    countsByPackage = filteredCounts,
+                    summaries = filteredSummaries,
+                    totalUnread = filteredCounts.values.sum()
+                )
+            }
+        }
+        if (previous.any { it !in packages }) {
+            refreshCallback?.get()?.invoke()
+        }
+    }
+
+    internal fun getVaultedPackages(): Set<String> = vaultedPackages
+
     internal fun update(snapshot: NotificationDigestSnapshot) {
         _state.value = snapshot
+    }
+
+    internal fun clear() {
+        _state.value = NotificationDigestSnapshot()
     }
 }
 
@@ -120,7 +160,11 @@ object AiQuotaNotificationBridge {
     val hints: StateFlow<Map<AiProviderId, AiQuotaHint>> = _hints.asStateFlow()
 
     internal fun recordHint(provider: AiProviderId, hint: AiQuotaHint) {
-        _hints.value = _hints.value + (provider to hint)
+        _hints.update { it + (provider to hint) }
+    }
+
+    internal fun clear() {
+        _hints.value = emptyMap()
     }
 }
 
@@ -128,6 +172,7 @@ class MoonmarkNotificationListenerService : NotificationListenerService() {
 
     private var sessionManager: MediaSessionManager? = null
     private var activeController: MediaController? = null
+    private val appLabelCache = ConcurrentHashMap<String, String>()
 
     private val sessionsChangedListener =
         MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
@@ -155,11 +200,13 @@ class MoonmarkNotificationListenerService : NotificationListenerService() {
         }.onFailure {
             MediaSessionBridge.update(MediaPlaybackSnapshot(hasNotificationAccess = true))
         }
+        NotificationDigestBridge.attachRefreshCallback { publishActiveNotifications() }
         publishActiveNotifications()
     }
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
+        NotificationDigestBridge.attachRefreshCallback(null)
         cleanupController()
         runCatching {
             sessionManager?.removeOnActiveSessionsChangedListener(sessionsChangedListener)
@@ -196,22 +243,33 @@ class MoonmarkNotificationListenerService : NotificationListenerService() {
         runCatching {
             sessionManager?.removeOnActiveSessionsChangedListener(sessionsChangedListener)
         }
+        MediaSessionBridge.update(MediaPlaybackSnapshot(hasNotificationAccess = false))
+        NotificationDigestBridge.attachRefreshCallback(null)
+        NotificationDigestBridge.clear()
+        AiQuotaNotificationBridge.clear()
+        appLabelCache.clear()
         super.onDestroy()
     }
 
     private fun publishActiveNotifications() {
         val active = runCatching { activeNotifications?.toList().orEmpty() }.getOrDefault(emptyList())
         val pm = packageManager
-        val records = active.map { sbn ->
+        val vaulted = NotificationDigestBridge.getVaultedPackages()
+        val records = active.mapNotNull { sbn ->
+            if (sbn.packageName in vaulted) return@mapNotNull null
             val notif = sbn.notification
+            val visibility = notif?.visibility ?: Notification.VISIBILITY_PUBLIC
+            if (visibility == Notification.VISIBILITY_SECRET) return@mapNotNull null
             val flags = notif?.flags ?: 0
             val extras = notif?.extras
             val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
             val text = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
-            val appLabel = runCatching {
-                val info = pm.getApplicationInfo(sbn.packageName, 0)
-                pm.getApplicationLabel(info).toString()
-            }.getOrDefault(sbn.packageName.substringAfterLast('.'))
+            val appLabel = appLabelCache.computeIfAbsent(sbn.packageName) {
+                runCatching {
+                    val info = pm.getApplicationInfo(sbn.packageName, 0)
+                    pm.getApplicationLabel(info).toString()
+                }.getOrDefault(sbn.packageName.substringAfterLast('.'))
+            }
 
             RawNotificationRecord(
                 packageName = sbn.packageName,
@@ -228,6 +286,7 @@ class MoonmarkNotificationListenerService : NotificationListenerService() {
             NotificationDigestAggregator.aggregate(
                 records = records,
                 excludedPackage = packageName,
+                excludedPackages = vaulted,
                 isConnected = true
             )
         )
@@ -240,7 +299,7 @@ class MoonmarkNotificationListenerService : NotificationListenerService() {
         } ?: controllers.firstOrNull()
 
         activeController = chosen
-        chosen?.registerCallback(controllerCallback)
+        runCatching { chosen?.registerCallback(controllerCallback) }
         publishCurrentMedia()
     }
 

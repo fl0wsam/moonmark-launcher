@@ -42,7 +42,12 @@ class MoonmarkAccessibilityService : AccessibilityService() {
         fun requestLockScreen(): Boolean {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
             val service = instanceRef?.get() ?: return false
-            return service.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+            return runCatching { service.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) }.getOrDefault(false)
+        }
+
+        fun requestExpandNotifications(): Boolean {
+            val service = instanceRef?.get() ?: return false
+            return runCatching { service.performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS) }.getOrDefault(false)
         }
 
         fun openAccessibilitySettings(context: Context) {

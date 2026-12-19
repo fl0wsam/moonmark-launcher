@@ -20,34 +20,34 @@ enum class PixelGlyphId(val displayName: String, val keywords: List<String>) {
     MESSAGES("MSG", listOf("message", "messaging", "sms", "mms", "signal", "telegram", "whatsapp")),
     CAMERA("CAM", listOf("camera", "opencamera", "gcam")),
     BROWSER("WEB", listOf("chrome", "firefox", "browser", "brave", "safari", "edge", "duckduckgo", "opera")),
-    MAIL("MAIL", listOf("mail", "gmail", "outlook", "protonmail", "thunderbird")),
+    MAIL("MAIL", listOf("mail", "gmail", "outlook", "protonmail", "fastmail", "fairemail", "aquamail", "k9mail", "thunderbird", "email")),
     MAPS("MAPS", listOf("maps", "navigation", "waze", "osmand", "earth")),
     MUSIC("MUSIC", listOf("music", "spotify", "soundcloud", "tidal", "apple.android.music", "audio", "ytmusic")),
-    NOTES("NOTES", listOf("note", "keep", "obsidian", "notion", "todo", "task", "journal")),
+    NOTES("NOTES", listOf("note", "notes", "keep", "obsidian", "notion", "todo", "task", "tasks", "journal")),
     CALENDAR("CAL", listOf("calendar", "agenda", "schedule")),
     CLOCK("CLOCK", listOf("clock", "alarm", "timer", "deskclock")),
-    CALC("CALC", listOf("calc", "calculator")),
+    CALC("CALC", listOf("calc", "calculator", "realcalc")),
     SETTINGS("SYS", listOf("settings", "config", "preferences")),
     TERMINAL("TERM", listOf("termux", "terminal", "shell", "ssh", "console")),
-    BANK("BANK", listOf("bank", "wallet", "pay", "finance", "crypto", "money", "venmo", "wise")),
+    BANK("BANK", listOf("bank", "banking", "wallet", "gpay", "paypal", "finance", "crypto", "money", "venmo", "wise", "citibank", "nubank")),
     FILES("FILES", listOf("files", "documents", "explorer", "manager", "drive", "dropbox")),
     CONTACTS("USER", listOf("contacts", "people", "addressbook")),
     WEATHER("WTH", listOf("weather", "forecast", "meteo")),
-    HEALTH("FIT", listOf("health", "fit", "strava", "run", "step", "workout", "gym")),
-    BOOKS("BOOK", listOf("book", "kindle", "reader", "epub", "audible", "read")),
-    PODCAST("CAST", listOf("podcast", "pocketcasts", "antenna", "radio")),
+    HEALTH("FIT", listOf("health", "fit", "fitness", "strava", "run", "step", "steps", "workout", "gym")),
+    BOOKS("BOOK", listOf("book", "books", "kindle", "reader", "epub", "audible", "ebook", "audiobooks", "pocketbook")),
+    PODCAST("CAST", listOf("podcast", "podcasts", "pocketcasts", "antenna", "radio")),
     VIDEO("VIDEO", listOf("youtube", "video", "netflix", "vlc", "plex", "twitch", "movie")),
-    PHOTO("PHOTO", listOf("photo", "gallery", "image", "lightroom", "snapseed")),
+    PHOTO("PHOTO", listOf("photo", "photos", "gallery", "image", "lightroom", "snapseed")),
     CHAT("CHAT", listOf("discord", "slack", "teams", "zoom", "meet", "skype")),
     SOCIAL("SOC", listOf("instagram", "twitter", "reddit", "tiktok", "facebook", "threads", "mastodon", "bluesky")),
-    SHOP("SHOP", listOf("shop", "amazon", "store", "play", "vending", "market", "ebay")),
-    TRAVEL("TRIP", listOf("uber", "lyft", "flight", "air", "train", "transit", "hotel", "booking")),
-    GAME("GAME", listOf("game", "steam", "chess", "playgames", "ahura", "dead", "retro", "emulator")),
+    SHOP("SHOP", listOf("shop", "shopping", "shopify", "amazon", "store", "playstore", "vending", "market", "ebay")),
+    TRAVEL("TRIP", listOf("uber", "lyft", "flight", "airline", "airbnb", "train", "transit", "hotel", "booking")),
+    GAME("GAME", listOf("game", "games", "steam", "chess", "playgames", "retro", "emulator")),
     CODE("CODE", listOf("github", "gitlab", "code", "dev", "studio", "editor")),
     AI("AI", listOf("gemini", "chatgpt", "claude", "openai", "perplexity", "assistant", "copilot")),
-    SHIELD("SEC", listOf("vpn", "pass", "bitwarden", "1password", "auth", "authenticator", "guard", "security")),
+    SHIELD("SEC", listOf("vpn", "protonvpn", "mullvadvpn", "openvpn", "wireguard", "bitwarden", "1password", "keepass", "password", "auth", "authenticator", "security")),
     CLOUD("CLOUD", listOf("cloud", "nextcloud", "icloud", "onedrive", "sync")),
-    TOOLS("TOOL", listOf("tool", "utility", "recorder", "voice", "compass", "measure", "translate"));
+    TOOLS("TOOL", listOf("tool", "tools", "utility", "utilities", "recorder", "voice", "compass", "measure", "translate"));
 
     companion object {
         fun fromNameOrNull(raw: String?): PixelGlyphId? {
@@ -59,11 +59,20 @@ enum class PixelGlyphId(val displayName: String, val keywords: List<String>) {
 
 object PixelGlyphLibrary {
 
+    private val TOKEN_SPLIT_REGEX = Regex("[^a-z0-9]+")
+
     fun autoMatchFor(app: AppEntry): PixelGlyphId? {
+        val labelTokens = app.normalizedLabel.split(TOKEN_SPLIT_REGEX).filter { it.isNotEmpty() }.toSet()
+        val pkgTokens = app.packageName.lowercase().split('.', '_', '-').filter { it.isNotEmpty() }.toSet()
+        for (glyph in PixelGlyphId.entries) {
+            if (glyph.keywords.any { kw -> kw in labelTokens || kw in pkgTokens }) {
+                return glyph
+            }
+        }
         val label = app.normalizedLabel
         val pkg = app.packageName.lowercase()
         for (glyph in PixelGlyphId.entries) {
-            if (glyph.keywords.any { kw -> label.contains(kw) || pkg.contains(kw) }) {
+            if (glyph.keywords.any { kw -> kw.length >= 4 && (label.contains(kw) || pkg.contains(kw)) }) {
                 return glyph
             }
         }

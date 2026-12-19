@@ -1,9 +1,19 @@
 package dev.moonmark.launcher.ui
 
 import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.SystemClock
 import androidx.compose.runtime.Immutable
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.first
+import dev.moonmark.launcher.domain.VaultPinSecurity
 import dev.moonmark.launcher.audio.RetroSoundEngine
 import dev.moonmark.launcher.data.AiQuotaRepository
 import dev.moonmark.launcher.data.AppRepository
@@ -14,10 +24,12 @@ import dev.moonmark.launcher.data.HardwareControlRepository
 import dev.moonmark.launcher.data.HealthAndUsageRepository
 import dev.moonmark.launcher.data.LauncherBackupCodec
 import dev.moonmark.launcher.data.MediaControlController
+import dev.moonmark.launcher.data.PrivateVaultAuthManager
 import dev.moonmark.launcher.data.SettingsRepository
 import dev.moonmark.launcher.data.SystemTelemetryRepository
 import dev.moonmark.launcher.data.TelemetrySnapshot
 import dev.moonmark.launcher.data.WeatherRepository
+import dev.moonmark.launcher.domain.ActiveScheduleProfile
 import dev.moonmark.launcher.domain.AppFilterLogic
 import dev.moonmark.launcher.domain.AppSection
 import dev.moonmark.launcher.domain.DeviceProfileLogic
@@ -112,6 +124,7 @@ data class LauncherUiState(
     val drawerSections: List<AppSection> = emptyList(),
     val hiddenApps: List<AppEntry> = emptyList(),
     val vaultedApps: List<AppEntry> = emptyList(),
+    val totalVisibleAppsCount: Int = 0,
     val telemetry: TelemetrySnapshot = TelemetrySnapshot(),
     val media: MediaPlaybackSnapshot = MediaPlaybackSnapshot(),
     val notifications: NotificationDigestSnapshot = NotificationDigestSnapshot(),
@@ -143,6 +156,9 @@ data class LauncherUiState(
     val isSettingsOpen: Boolean = false,
     val isNotificationDigestOpen: Boolean = false,
     val vaultMode: VaultUiMode = VaultUiMode.CLOSED,
+    val vaultFailedAttempts: Int = 0,
+    val vaultLockoutUntilElapsedMs: Long = 0L,
+    val isVerifyingVaultPin: Boolean = false,
     val openFolderId: String? = null,
     val contextMenuApp: AppEntry? = null,
     val frictionChallenge: FrictionChallenge? = null,
@@ -156,6 +172,9 @@ private data class OverlayState(
     val isSettingsOpen: Boolean = false,
     val isNotificationDigestOpen: Boolean = false,
     val vaultMode: VaultUiMode = VaultUiMode.CLOSED,
+    val vaultFailedAttempts: Int = 0,
+    val vaultLockoutUntilElapsedMs: Long = 0L,
+    val isVerifyingVaultPin: Boolean = false,
     val openFolderId: String? = null,
     val contextMenuApp: AppEntry? = null,
     val frictionChallenge: FrictionChallenge? = null,
@@ -230,18 +249,53 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
-    // Only power up orientation/magnetic sensors while launcher is foregrounded AND the compass page is visible.
+    // Only power up orientation/magnetic sensors while launcher is foregrounded, unobstructed,
+    // AND the compass page is active. Throttles harder in Lite Mode.
     private val compassFlow = combine(
-        settingsRepo.settingsFlow.map { it.showWidgetBay && HomeWidgetType.PIXEL_COMPASS in it.enabledWidgets }.distinctUntilChanged(),
+        settingsRepo.settingsFlow.map {
+            (it.showWidgetBay && HomeWidgetType.PIXEL_COMPASS in it.enabledWidgets) to it.litePerformanceMode
+        }.distinctUntilChanged(),
         isLauncherForeground,
-        visibleWidgetType
-    ) { compassEnabled, foreground, visible ->
-        compassEnabled && foreground && visible == HomeWidgetType.PIXEL_COMPASS
-    }.distinctUntilChanged().flatMapLatest { active ->
-        if (active) compassRepo.observeCompass() else flowOf(CompassSnapshot())
+        visibleWidgetType,
+        overlayState.map {
+            it.isDrawerOpen || it.isSettingsOpen || it.isNotificationDigestOpen ||
+                it.vaultMode != VaultUiMode.CLOSED || it.openFolderId != null || it.frictionChallenge != null
+        }.distinctUntilChanged()
+    ) { (compassEnabled, liteMode), foreground, visible, occluded ->
+        val active = compassEnabled && foreground && !occluded && visible == HomeWidgetType.PIXEL_COMPASS
+        active to liteMode
+    }.distinctUntilChanged().flatMapLatest { (active, liteMode) ->
+        if (active) compassRepo.observeCompass(liteMode = liteMode) else flowOf(CompassSnapshot())
     }
 
-    private val installedAppsFlow = appRepo.observeInstalledApps()
+    private val installedAppsFlow = appRepo.observeInstalledApps(
+        onPackageChanged = { pkg -> iconCache.evictPackage(pkg) }
+    )
+
+    private var lastThemeCycleMs: Long = 0L
+    private var focusDeadlineElapsedMs: Long = 0L
+    private var lastCalendarHealthRefreshMs: Long = 0L
+    private var lastAiResumeRefreshMs: Long = 0L
+    private var weatherFailureStreak: Int = 0
+    private var weatherBackoffUntilElapsedMs: Long = 0L
+    private var screenReceiverRegistered: Boolean = false
+
+    private val screenBreakReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    viewModelScope.launch {
+                        settingsRepo.recordScreenOff(System.currentTimeMillis())
+                    }
+                }
+                Intent.ACTION_USER_PRESENT -> {
+                    viewModelScope.launch {
+                        settingsRepo.recordScreenUnlock(System.currentTimeMillis())
+                    }
+                }
+            }
+        }
+    }
 
     // Isolated derived app lists: NEVER recomputed on clock ticks, battery updates, or sensor events.
     private val derivedAppsFlow = combine(
@@ -271,13 +325,15 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             it.componentKey in keys.hidden && it.componentKey !in keys.vaulted
         }
         val vaultedApps = apps.filter { it.componentKey in keys.vaulted }
+        val visibleCount = apps.count { it.componentKey !in invisibleKeys }
         DerivedAppsSnapshot(
             allApps = apps,
             pinnedApps = pinnedApps,
             drawerApps = filtered,
             drawerSections = sections,
             hiddenApps = hiddenApps,
-            vaultedApps = vaultedApps
+            vaultedApps = vaultedApps,
+            totalVisibleAppsCount = visibleCount
         )
     }
 
@@ -306,6 +362,19 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             isSystemDarkMode = DeviceProfileLogic.isSystemDarkMode(getApplication())
         )
 
+        val vaultedPackages = settings.vaultedComponents.map { it.substringBefore('/') }.toSet()
+        val safeNotifications = if (vaultedPackages.isEmpty()) {
+            notifications
+        } else {
+            val filteredSummaries = notifications.summaries.filterNot { it.packageName in vaultedPackages }
+            val filteredCounts = notifications.countsByPackage.filterKeys { it !in vaultedPackages }
+            notifications.copy(
+                countsByPackage = filteredCounts,
+                summaries = filteredSummaries,
+                totalUnread = filteredCounts.values.sum()
+            )
+        }
+
         LauncherUiState(
             settings = settings,
             effectivePolicy = effectivePolicy,
@@ -315,9 +384,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             drawerSections = derivedApps.drawerSections,
             hiddenApps = derivedApps.hiddenApps,
             vaultedApps = derivedApps.vaultedApps,
+            totalVisibleAppsCount = derivedApps.totalVisibleAppsCount,
             telemetry = telemetry,
             media = media.copy(hasNotificationAccess = overlay.hasNotificationAccess || media.hasNotificationAccess),
-            notifications = notifications,
+            notifications = safeNotifications,
             weather = wState.weather,
             agenda = wState.agenda,
             healthUsage = wState.healthUsage,
@@ -346,6 +416,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             isSettingsOpen = overlay.isSettingsOpen,
             isNotificationDigestOpen = overlay.isNotificationDigestOpen,
             vaultMode = overlay.vaultMode,
+            vaultFailedAttempts = overlay.vaultFailedAttempts,
+            vaultLockoutUntilElapsedMs = overlay.vaultLockoutUntilElapsedMs,
+            isVerifyingVaultPin = overlay.isVerifyingVaultPin,
             openFolderId = overlay.openFolderId,
             contextMenuApp = overlay.contextMenuApp,
             frictionChallenge = overlay.frictionChallenge,
@@ -360,6 +433,17 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     init {
         hardwareRepo.initializeAsync(viewModelScope)
         refreshSystemPermissions()
+        registerScreenBreakReceiver()
+
+        // Keep NotificationDigestBridge aware of vaulted packages to prevent content leaks
+        viewModelScope.launch {
+            settingsRepo.settingsFlow
+                .map { it.vaultedComponents.map { key -> key.substringBefore('/') }.toSet() }
+                .distinctUntilChanged()
+                .collect { vaultedPkgs ->
+                    NotificationDigestBridge.setVaultedPackages(vaultedPkgs)
+                }
+        }
 
         // Seed smart default essentials on first run
         viewModelScope.launch {
@@ -401,14 +485,21 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             refreshWeatherIfStale(force = false)
         }
 
-        // Automatically recompute AI Quota whenever service config, sync URL, or notification hints change
+        // Automatically recompute AI Quota when widget is enabled & config/URL/hints change
         viewModelScope.launch {
             combine(
-                settingsRepo.settingsFlow.map { it.aiServices to it.aiQuotaSyncUrl }.distinctUntilChanged(),
+                settingsRepo.settingsFlow.map {
+                    Triple(
+                        it.showWidgetBay && HomeWidgetType.AI_QUOTA in it.enabledWidgets,
+                        it.aiServices,
+                        it.aiQuotaSyncUrl
+                    )
+                }.distinctUntilChanged(),
                 AiQuotaNotificationBridge.hints
-            ) { (services, syncUrl), notifHints ->
-                Triple(services, syncUrl, notifHints)
-            }.collect { (services, syncUrl, notifHints) ->
+            ) { (enabled, services, syncUrl), notifHints ->
+                Quad(enabled, services, syncUrl, notifHints)
+            }.collect { (enabled, services, syncUrl, notifHints) ->
+                if (!enabled) return@collect
                 val snap = aiQuotaRepo.evaluateSnapshot(
                     configs = services,
                     notifHints = notifHints,
@@ -420,10 +511,19 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             }
         }
 
-        // Observe hardware step sensor (restarts when ACTIVITY_RECOGNITION is granted)
+        // Observe hardware step sensor ONLY while foregrounded and a step consumer (Pedometer or Lunar Dial) is active
         viewModelScope.launch {
-            stepPermissionTrigger.flatMapLatest {
-                healthUsageRepo.observeStepsToday()
+            combine(
+                isLauncherForeground,
+                settingsRepo.settingsFlow.map { s ->
+                    (s.showWidgetBay && HomeWidgetType.PEDOMETER_SCREENTIME in s.enabledWidgets) ||
+                        (s.showClockWidget && s.homeClockStyle == HomeClockStyle.LUNAR_DIAL)
+                }.distinctUntilChanged(),
+                stepPermissionTrigger
+            ) { foreground, needed, trigger ->
+                (foreground && needed) to trigger
+            }.distinctUntilChanged().flatMapLatest { (active, _) ->
+                if (active) healthUsageRepo.observeStepsToday() else flowOf(latestSteps.value)
             }.collect { steps ->
                 latestSteps.value = steps
                 widgetRuntime.update { cur ->
@@ -432,13 +532,34 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             }
         }
 
-        refreshCalendarAndHealth()
+        refreshCalendarAndHealth(force = true)
+    }
+
+    private fun registerScreenBreakReceiver() {
+        if (screenReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                getApplication(),
+                screenBreakReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            screenReceiverRegistered = true
+        }
     }
 
     override fun onCleared() {
         focusTimerJob?.cancel()
         cooldownJob?.cancel()
         bannerJob?.cancel()
+        if (screenReceiverRegistered) {
+            screenReceiverRegistered = false
+            runCatching { getApplication<Application>().unregisterReceiver(screenBreakReceiver) }
+        }
         hardwareRepo.release()
         soundEngine.release()
         super.onCleared()
@@ -451,20 +572,26 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun onLauncherResumed() {
         isLauncherForeground.value = true
         refreshSystemPermissions()
-        hardwareRepo.refresh()
-        refreshCalendarAndHealth()
-        refreshAiQuota(forceRemoteSync = false)
+        hardwareRepo.refreshAsync(viewModelScope)
+        refreshCalendarAndHealth(force = false)
         viewModelScope.launch {
-            settingsRepo.recordLauncherResume(System.currentTimeMillis())
-            refreshWeatherIfStale(force = false)
+            settingsRepo.recordScreenUnlock(System.currentTimeMillis())
+            val settings = settingsRepo.settingsFlow.first()
+            val nowElapsed = SystemClock.elapsedRealtime()
+            if (settings.showWidgetBay &&
+                HomeWidgetType.AI_QUOTA in settings.enabledWidgets &&
+                (nowElapsed - lastAiResumeRefreshMs) >= RESUME_REFRESH_DEBOUNCE_MS
+            ) {
+                lastAiResumeRefreshMs = nowElapsed
+                refreshAiQuota(forceRemoteSync = false)
+            }
+            refreshWeatherIfStale(force = false, settingsOverride = settings)
         }
     }
 
     fun onLauncherPaused() {
         isLauncherForeground.value = false
-        viewModelScope.launch {
-            settingsRepo.recordLauncherPause(System.currentTimeMillis())
-        }
+        PrivateVaultAuthManager.cancelActive()
     }
 
     fun onVisibleWidgetChanged(widget: HomeWidgetType?) {
@@ -480,22 +607,34 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun refreshSystemPermissions() {
         val appCtx = getApplication<Application>()
-        overlayState.update {
-            it.copy(
-                isDefaultLauncher = appRepo.isDefaultLauncher(),
-                hasNotificationAccess = mediaController.isNotificationAccessGranted(),
-                hasPostNotificationPermission = DetoxReminderScheduler.hasNotificationPermission(appCtx),
-                isLockServiceEnabled = MoonmarkAccessibilityService.isServiceActive(),
-                isLiveWallpaperActive = StaticWallpaperApplier.isMoonmarkLiveWallpaperActive(appCtx),
-                keyboardStatus = KeyboardStatusHelper.queryStatus(appCtx),
-                hasContactsPermission = contactRepo.hasContactsPermission(),
-                hasWorkProfile = appRepo.hasWorkProfile(),
-                isWorkProfilePaused = appRepo.isWorkProfilePaused()
-            )
-        }
         viewModelScope.launch {
-            val packs = iconCache.iconPackManager.queryInstalledIconPacks()
-            overlayState.update { it.copy(installedIconPacks = packs) }
+            val (statusTuple, packs) = withContext(Dispatchers.IO) {
+                val isDef = appRepo.isDefaultLauncher()
+                val hasNotif = mediaController.isNotificationAccessGranted()
+                val hasPost = DetoxReminderScheduler.hasNotificationPermission(appCtx)
+                val lockActive = MoonmarkAccessibilityService.isServiceActive()
+                val liveWp = StaticWallpaperApplier.isMoonmarkLiveWallpaperActive(appCtx)
+                val kbStatus = KeyboardStatusHelper.queryStatus(appCtx)
+                val hasContacts = contactRepo.hasContactsPermission()
+                val hasWork = appRepo.hasWorkProfile()
+                val workPaused = appRepo.isWorkProfilePaused()
+                val iconPacks = iconCache.iconPackManager.queryInstalledIconPacks()
+                listOf(isDef, hasNotif, hasPost, lockActive, liveWp, hasContacts, hasWork, workPaused) to (kbStatus to iconPacks)
+            }
+            overlayState.update {
+                it.copy(
+                    isDefaultLauncher = statusTuple[0],
+                    hasNotificationAccess = statusTuple[1],
+                    hasPostNotificationPermission = statusTuple[2],
+                    isLockServiceEnabled = statusTuple[3],
+                    isLiveWallpaperActive = statusTuple[4],
+                    keyboardStatus = packs.first,
+                    hasContactsPermission = statusTuple[5],
+                    hasWorkProfile = statusTuple[6],
+                    isWorkProfilePaused = statusTuple[7],
+                    installedIconPacks = packs.second
+                )
+            }
         }
     }
 
@@ -508,7 +647,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun onCalendarPermissionResult() {
-        refreshCalendarAndHealth()
+        refreshCalendarAndHealth(force = true)
         if (calendarRepo.hasCalendarPermission()) {
             soundEngine.playConfirm(uiState.value.settings.retroSoundsEnabled)
             showStatusBanner("CALENDAR AGENDA LINKED")
@@ -517,20 +656,31 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun onActivityPermissionResult() {
         stepPermissionTrigger.update { it + 1 }
-        refreshCalendarAndHealth()
+        refreshCalendarAndHealth(force = true)
         if (healthUsageRepo.hasActivityPermission()) {
             soundEngine.playConfirm(uiState.value.settings.retroSoundsEnabled)
             showStatusBanner("STEP SENSOR ENABLED")
         }
     }
 
-    private fun refreshCalendarAndHealth() {
+    private fun refreshCalendarAndHealth(force: Boolean = false) {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (!force && (nowElapsed - lastCalendarHealthRefreshMs) < RESUME_REFRESH_DEBOUNCE_MS) {
+            return
+        }
+        lastCalendarHealthRefreshMs = nowElapsed
         viewModelScope.launch {
-            val use24 = uiState.value.settings.use24HourClock
-            val agenda = calendarRepo.loadUpcomingEvents(use24Hour = use24)
-            val usage = healthUsageRepo.loadUsageSnapshot(stepsToday = latestSteps.value)
-            widgetRuntime.update {
-                it.copy(agenda = agenda, healthUsage = usage)
+            val settings = settingsRepo.settingsFlow.first()
+            val needCalendar = settings.showWidgetBay && HomeWidgetType.CALENDAR_COUNTDOWN in settings.enabledWidgets
+            val needHealth = settings.showWidgetBay && HomeWidgetType.PEDOMETER_SCREENTIME in settings.enabledWidgets
+            if (!needCalendar && !needHealth) return@launch
+            val agenda = if (needCalendar) calendarRepo.loadUpcomingEvents(use24Hour = settings.use24HourClock) else null
+            val usage = if (needHealth) healthUsageRepo.loadUsageSnapshot(stepsToday = latestSteps.value) else null
+            widgetRuntime.update { cur ->
+                cur.copy(
+                    agenda = agenda ?: cur.agenda,
+                    healthUsage = usage ?: cur.healthUsage
+                )
             }
         }
     }
@@ -542,7 +692,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             if (forceRemoteSync) {
                 widgetRuntime.update { it.copy(aiQuota = it.aiQuota.copy(isSyncing = true, syncError = null)) }
             }
-            val settings = uiState.value.settings
+            val settings = settingsRepo.settingsFlow.first()
             val snap = aiQuotaRepo.evaluateSnapshot(
                 configs = settings.aiServices,
                 notifHints = AiQuotaNotificationBridge.hints.value,
@@ -598,10 +748,15 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun setAiQuotaSyncUrl(url: String) {
         viewModelScope.launch {
-            settingsRepo.setAiQuotaSyncUrl(url)
+            val trimmed = url.trim()
+            if (trimmed.isNotEmpty() && !dev.moonmark.launcher.data.SafeHttp.isValidHttpsUrl(trimmed)) {
+                soundEngine.playError(uiState.value.settings.retroSoundsEnabled)
+                showStatusBanner("SYNC URL MUST START WITH HTTPS://")
+                return@launch
+            }
+            settingsRepo.setAiQuotaSyncUrl(trimmed)
             soundEngine.playConfirm(uiState.value.settings.retroSoundsEnabled)
-            showStatusBanner(if (url.isBlank()) "AI SYNC URL CLEARED" else "AI AUTO-SYNC URL SAVED")
-            delay(100L)
+            showStatusBanner(if (trimmed.isEmpty()) "AI SYNC URL CLEARED" else "AI AUTO-SYNC URL SAVED")
             refreshAiQuota(forceRemoteSync = true)
         }
     }
@@ -612,8 +767,18 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { refreshWeatherIfStale(force = true) }
     }
 
-    private suspend fun refreshWeatherIfStale(force: Boolean) {
-        val settings = uiState.value.settings
+    private suspend fun refreshWeatherIfStale(
+        force: Boolean,
+        settingsOverride: LauncherSettings? = null
+    ) {
+        val settings = settingsOverride ?: settingsRepo.settingsFlow.first()
+        val weatherVisible = (settings.showWidgetBay && HomeWidgetType.WEATHER_WORLD_CLOCK in settings.enabledWidgets) ||
+            (settings.showClockWidget && settings.homeClockStyle == HomeClockStyle.LUNAR_DIAL)
+        if (!force && !weatherVisible) return
+
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (!force && nowElapsed < weatherBackoffUntilElapsedMs) return
+
         val current = widgetRuntime.value.weather
         val thirtyMinutesMs = 30L * 60L * 1000L
         val fresh = current.isLoaded &&
@@ -630,9 +795,19 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             longitude = settings.weatherLongitude
         )
         result.onSuccess { snapshot ->
+            weatherFailureStreak = 0
+            weatherBackoffUntilElapsedMs = 0L
             settingsRepo.saveCachedWeather(snapshot)
             widgetRuntime.update { it.copy(weather = snapshot) }
         }.onFailure {
+            weatherFailureStreak = (weatherFailureStreak + 1).coerceAtMost(4)
+            val backoffMin = when (weatherFailureStreak) {
+                1 -> 2L
+                2 -> 4L
+                3 -> 8L
+                else -> 15L
+            }
+            weatherBackoffUntilElapsedMs = SystemClock.elapsedRealtime() + backoffMin * 60_000L
             widgetRuntime.update {
                 it.copy(
                     weather = it.weather.copy(
@@ -652,10 +827,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             weatherRepo.searchCity(clean)
                 .onSuccess { city ->
                     settingsRepo.setWeatherLocation(city.name, city.latitude, city.longitude)
-                    soundEngine.playConfirm(uiState.value.settings.retroSoundsEnabled)
+                    val updated = settingsRepo.settingsFlow.first().copy(
+                        weatherCity = city.name,
+                        weatherLatitude = city.latitude,
+                        weatherLongitude = city.longitude
+                    )
+                    soundEngine.playConfirm(updated.retroSoundsEnabled)
                     showStatusBanner("WEATHER // ${city.name}")
-                    delay(120L)
-                    refreshWeatherIfStale(force = true)
+                    refreshWeatherIfStale(force = true, settingsOverride = updated)
                 }
                 .onFailure {
                     soundEngine.playError(uiState.value.settings.retroSoundsEnabled)
@@ -668,14 +847,20 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun cycleWeatherCityPreset() {
         val presets = PresetLocations.cities
-        val currentName = uiState.value.settings.weatherCity
-        val curIdx = presets.indexOfFirst { it.name.equals(currentName, ignoreCase = true) }
-        val next = presets[(curIdx + 1) % presets.size]
         viewModelScope.launch {
+            val currentSettings = settingsRepo.settingsFlow.first()
+            val curIdx = presets.indexOfFirst { it.name.equals(currentSettings.weatherCity, ignoreCase = true) }
+            val next = presets[(curIdx + 1) % presets.size]
             settingsRepo.setWeatherLocation(next.name, next.latitude, next.longitude)
             showStatusBanner("WEATHER // ${next.name}")
-            delay(120L)
-            refreshWeatherIfStale(force = true)
+            refreshWeatherIfStale(
+                force = true,
+                settingsOverride = currentSettings.copy(
+                    weatherCity = next.name,
+                    weatherLatitude = next.latitude,
+                    weatherLongitude = next.longitude
+                )
+            )
         }
     }
 
@@ -733,15 +918,17 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun openUsageAccessSettings() = healthUsageRepo.openUsageAccessSettings()
 
     fun toggleTorch() {
-        if (!hardwareRepo.toggleTorch()) {
-            soundEngine.playError(uiState.value.settings.retroSoundsEnabled)
-            showStatusBanner("FLASHLIGHT UNAVAILABLE")
+        viewModelScope.launch {
+            if (!hardwareRepo.toggleTorch()) {
+                soundEngine.playError(uiState.value.settings.retroSoundsEnabled)
+                showStatusBanner("FLASHLIGHT UNAVAILABLE")
+            }
         }
     }
 
-    fun cycleRingerProfile() = hardwareRepo.cycleRingerProfile()
+    fun cycleRingerProfile() = hardwareRepo.cycleRingerProfileAsync(viewModelScope)
 
-    fun stepMediaVolume(delta: Int) = hardwareRepo.stepMediaVolume(delta)
+    fun stepMediaVolume(delta: Int) = hardwareRepo.stepMediaVolumeAsync(viewModelScope, delta)
 
     fun openNetworkPanel() = hardwareRepo.openNetworkPanel()
 
@@ -750,32 +937,47 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     // --- Pomodoro Focus Timer ---
 
     fun toggleFocusRunning() {
-        val cur = widgetRuntime.value.focusTimer
-        if (cur.isRunning) {
+        var nowRunning = false
+        var startedBreak = false
+        var remainingAtStart = 0
+        widgetRuntime.update { curState ->
+            val cur = curState.focusTimer
+            if (cur.isRunning) {
+                nowRunning = false
+                curState.copy(focusTimer = cur.copy(isRunning = false))
+            } else {
+                nowRunning = true
+                startedBreak = cur.isBreakPhase
+                remainingAtStart = cur.remainingSeconds.coerceAtLeast(1)
+                curState.copy(focusTimer = cur.copy(isRunning = true))
+            }
+        }
+        if (!nowRunning) {
             focusTimerJob?.cancel()
-            widgetRuntime.update { it.copy(focusTimer = cur.copy(isRunning = false)) }
+            focusDeadlineElapsedMs = 0L
             showStatusBanner("FOCUS PAUSED")
         } else {
-            widgetRuntime.update { it.copy(focusTimer = cur.copy(isRunning = true)) }
-            showStatusBanner(if (cur.isBreakPhase) "BREAK STARTED" else "DEEP FOCUS ACTIVE")
+            focusDeadlineElapsedMs = SystemClock.elapsedRealtime() + remainingAtStart * 1_000L
+            showStatusBanner(if (startedBreak) "BREAK STARTED" else "DEEP FOCUS ACTIVE")
             focusTimerJob?.cancel()
             focusTimerJob = viewModelScope.launch {
                 while (isActive) {
                     delay(1_000L)
-                    val active = widgetRuntime.value.focusTimer
-                    if (!active.isRunning) break
-                    if (active.remainingSeconds > 1) {
-                        widgetRuntime.update {
-                            it.copy(focusTimer = active.copy(remainingSeconds = active.remainingSeconds - 1))
-                        }
-                    } else {
-                        soundEngine.playConfirm(uiState.value.settings.retroSoundsEnabled)
-                        val wasBreak = active.isBreakPhase
-                        val nextBreak = !wasBreak
-                        val nextSeconds = if (nextBreak) 5 * 60 else active.focusDurationMinutes * 60
-                        val nextDone = if (wasBreak) active.completedSessions else active.completedSessions + 1
-                        widgetRuntime.update {
-                            it.copy(
+                    val remainingMs = focusDeadlineElapsedMs - SystemClock.elapsedRealtime()
+                    val remainingSec = ((remainingMs + 999L) / 1_000L).toInt().coerceAtLeast(0)
+                    var finishedPhase: Boolean? = null
+                    widgetRuntime.update { state ->
+                        finishedPhase = null
+                        val active = state.focusTimer
+                        if (!active.isRunning) return@update state
+                        if (remainingSec > 0) {
+                            state.copy(focusTimer = active.copy(remainingSeconds = remainingSec))
+                        } else {
+                            finishedPhase = active.isBreakPhase
+                            val nextBreak = !active.isBreakPhase
+                            val nextSeconds = if (nextBreak) 5 * 60 else active.focusDurationMinutes * 60
+                            val nextDone = if (active.isBreakPhase) active.completedSessions else active.completedSessions + 1
+                            state.copy(
                                 focusTimer = active.copy(
                                     isRunning = false,
                                     isBreakPhase = nextBreak,
@@ -784,6 +986,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                                 )
                             )
                         }
+                    }
+                    val wasBreak = finishedPhase
+                    if (wasBreak != null) {
+                        focusDeadlineElapsedMs = 0L
+                        soundEngine.playConfirm(uiState.value.settings.retroSoundsEnabled)
                         showStatusBanner(
                             if (wasBreak) "BREAK COMPLETE // READY"
                             else "FOCUS SESSION COMPLETE!"
@@ -906,6 +1113,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         overlayState.update {
             it.copy(
                 vaultMode = VaultUiMode.UNLOCKED,
+                vaultFailedAttempts = 0,
+                vaultLockoutUntilElapsedMs = 0L,
+                isVerifyingVaultPin = false,
                 isSettingsOpen = false,
                 isDrawerOpen = false,
                 contextMenuApp = null
@@ -913,23 +1123,70 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun onVaultPinMismatch() {
+    fun submitVaultPin(candidate: String) {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val snap = overlayState.value
+        if (snap.isVerifyingVaultPin || nowElapsed < snap.vaultLockoutUntilElapsedMs) return
+        overlayState.update { it.copy(isVerifyingVaultPin = true) }
+        viewModelScope.launch {
+            val currentSettings = settingsRepo.settingsFlow.first()
+            val stored = currentSettings.vaultPinHash
+            val ok = withContext(Dispatchers.Default) {
+                VaultPinSecurity.verifyPin(candidate, stored)
+            }
+            if (ok) {
+                if (VaultPinSecurity.isLegacyPlaintext(stored)) {
+                    settingsRepo.migrateLegacyVaultPinIfNeeded(candidate)
+                }
+                unlockVaultDirectly()
+            } else {
+                soundEngine.playError(currentSettings.retroSoundsEnabled)
+                overlayState.update { st ->
+                    val nextAttempts = st.vaultFailedAttempts + 1
+                    val lockSec = VaultPinSecurity.lockoutDurationSeconds(nextAttempts)
+                    val lockUntil = if (lockSec > 0) {
+                        SystemClock.elapsedRealtime() + lockSec * 1_000L
+                    } else {
+                        st.vaultLockoutUntilElapsedMs
+                    }
+                    st.copy(
+                        vaultFailedAttempts = nextAttempts,
+                        vaultLockoutUntilElapsedMs = lockUntil,
+                        isVerifyingVaultPin = false
+                    )
+                }
+            }
+        }
+    }
+
+    fun setupVaultPin(newPin: String) {
+        viewModelScope.launch {
+            settingsRepo.setVaultPin(newPin)
+            unlockVaultDirectly()
+            showStatusBanner("VAULT PASSCODE SET")
+        }
+    }
+
+    fun onVaultSetupMismatch() {
         soundEngine.playError(uiState.value.settings.retroSoundsEnabled)
     }
 
     fun closeVault() {
         playKeySound()
-        overlayState.update { it.copy(vaultMode = VaultUiMode.CLOSED) }
+        overlayState.update { it.copy(vaultMode = VaultUiMode.CLOSED, isVerifyingVaultPin = false) }
     }
 
     fun setVaultedApp(app: AppEntry, vaulted: Boolean) {
         viewModelScope.launch {
+            val cur = settingsRepo.settingsFlow.first()
             settingsRepo.setVaulted(app.componentKey, vaulted)
-            soundEngine.playConfirm(uiState.value.settings.retroSoundsEnabled)
-            showStatusBanner(
-                if (vaulted) "LOCKED IN VAULT: ${app.label.uppercase()}"
-                else "REMOVED FROM VAULT: ${app.label.uppercase()}"
-            )
+            soundEngine.playConfirm(cur.retroSoundsEnabled)
+            val msg = when {
+                vaulted && !cur.hasVaultPin -> "LOCKED IN VAULT // OPEN VAULT TO SET PIN"
+                vaulted -> "LOCKED IN VAULT: ${app.label.uppercase()}"
+                else -> "REMOVED FROM VAULT: ${app.label.uppercase()}"
+            }
+            showStatusBanner(msg)
         }
         dismissAppContextMenu()
     }
@@ -945,7 +1202,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun launchVaultApp(app: AppEntry) {
         playKeySound()
         closeVault()
-        launchAppImmediately(app)
+        launchAppImmediately(app, recordRecent = false)
     }
 
     fun toggleWorkProfileEnabled() {
@@ -1094,16 +1351,22 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun launchPackageFromDigest(packageName: String) {
         closeNotificationDigest()
-        val match = uiState.value.allApps.firstOrNull { it.packageName == packageName }
+        val state = uiState.value
+        val vaultedPkgs = state.settings.vaultedComponents.map { it.substringBefore('/') }.toSet()
+        if (packageName in vaultedPkgs) return
+        val match = state.allApps.firstOrNull {
+            it.packageName == packageName && it.componentKey !in state.settings.vaultedComponents
+        }
         if (match != null) {
             onAppClicked(match)
         }
     }
 
-    fun onNativeWidgetBound(widgetId: Int, label: String) {
+    fun onNativeWidgetBound(widgetId: Int, label: String, onEvicted: (List<Int>) -> Unit = {}) {
         viewModelScope.launch {
-            settingsRepo.addHostedWidgetSlot(HostedWidgetSlot(widgetId = widgetId, label = label))
-            soundEngine.playConfirm(uiState.value.settings.retroSoundsEnabled)
+            val evicted = settingsRepo.addHostedWidgetSlot(HostedWidgetSlot(widgetId = widgetId, label = label))
+            if (evicted.isNotEmpty()) onEvicted(evicted)
+            soundEngine.playConfirm(settingsRepo.settingsFlow.first().retroSoundsEnabled)
             showStatusBanner("WIDGET ADDED // ${label.uppercase()}")
         }
     }
@@ -1120,14 +1383,6 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             settingsRepo.updateHostedWidgetSize(widgetId, size)
             showStatusBanner("WIDGET HEIGHT // ${size.displayName}")
-        }
-    }
-
-    fun clearNativeWidget() {
-        viewModelScope.launch {
-            settingsRepo.clearHostedAppWidget()
-            playKeySound()
-            showStatusBanner("ANDROID WIDGET REMOVED")
         }
     }
 
@@ -1177,7 +1432,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             val matches = AppFilterLogic.filterAndRank(
                 apps = state.allApps,
                 query = query,
-                hiddenComponents = state.settings.hiddenComponents
+                hiddenComponents = state.settings.hiddenComponents + state.settings.vaultedComponents,
+                aliases = state.settings.appAliases
             )
             if (matches.size == 1) {
                 onAppClicked(matches.first())
@@ -1224,6 +1480,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun launchAppShortcut(shortcut: AppShortcutItem) {
         dismissAppContextMenu()
+        val vaultedPkgs = uiState.value.settings.vaultedComponents.map { it.substringBefore('/') }.toSet()
+        if (shortcut.packageName in vaultedPkgs) {
+            showStatusBanner("APP IS LOCKED IN VAULT")
+            return
+        }
         val ok = appRepo.launchShortcut(shortcut.packageName, shortcut.id, shortcut.userSerial)
         if (!ok) {
             soundEngine.playError(uiState.value.settings.retroSoundsEnabled)
@@ -1233,6 +1494,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun launchPinnedShortcut(entry: PinnedShortcutEntry) {
         playKeySound()
+        val vaultedPkgs = uiState.value.settings.vaultedComponents.map { it.substringBefore('/') }.toSet()
+        if (entry.packageName in vaultedPkgs) {
+            showStatusBanner("SHORTCUT LOCKED IN VAULT")
+            return
+        }
         val ok = appRepo.launchShortcut(entry.packageName, entry.shortcutId, entry.userSerial)
         if (!ok) {
             soundEngine.playError(uiState.value.settings.retroSoundsEnabled)
@@ -1313,48 +1579,58 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun onFrictionDigitPressed(digit: Char) {
-        val current = overlayState.value.frictionChallenge ?: return
-        if (current.remainingCooldownSeconds > 0) return
-
-        val candidate = current.enteredDigits + digit
-        when (FrictionGateLogic.evaluateInput(current.expectedCode, candidate)) {
-            FrictionEvaluation.IN_PROGRESS -> {
-                playKeySound()
-                overlayState.update {
-                    it.copy(frictionChallenge = current.copy(enteredDigits = candidate))
+        var evalResult: FrictionEvaluation? = null
+        var matchedChallenge: FrictionChallenge? = null
+        overlayState.update { st ->
+            evalResult = null
+            matchedChallenge = null
+            val active = st.frictionChallenge ?: return@update st
+            if (active.remainingCooldownSeconds > 0) return@update st
+            val candidate = active.enteredDigits + digit
+            val eval = FrictionGateLogic.evaluateInput(active.expectedCode, candidate)
+            evalResult = eval
+            when (eval) {
+                FrictionEvaluation.IN_PROGRESS -> {
+                    st.copy(frictionChallenge = active.copy(enteredDigits = candidate))
+                }
+                FrictionEvaluation.MATCHED -> {
+                    matchedChallenge = active
+                    st.copy(frictionChallenge = null)
+                }
+                FrictionEvaluation.MISMATCHED -> {
+                    st.copy(
+                        frictionChallenge = active.copy(
+                            enteredDigits = "",
+                            mismatchCount = active.mismatchCount + 1
+                        )
+                    )
                 }
             }
-
+        }
+        when (evalResult) {
+            FrictionEvaluation.IN_PROGRESS -> playKeySound()
+            FrictionEvaluation.MISMATCHED -> soundEngine.playError(uiState.value.settings.retroSoundsEnabled)
             FrictionEvaluation.MATCHED -> {
-                soundEngine.playConfirm(uiState.value.settings.retroSoundsEnabled)
-                val target = current.app
-                val budgetMin = if (uiState.value.settings.intentBudgetEnabled) current.selectedBudgetMinutes else 0
+                val matched = matchedChallenge ?: return
+                cooldownJob?.cancel()
+                val curSettings = uiState.value.settings
+                soundEngine.playConfirm(curSettings.retroSoundsEnabled)
+                val target = matched.app
+                val budgetMin = if (curSettings.intentBudgetEnabled) matched.selectedBudgetMinutes else 0
                 viewModelScope.launch { settingsRepo.recordFrictionUnlock() }
                 if (budgetMin > 0) {
                     DetoxReminderScheduler.scheduleBudgetNudge(
                         context = getApplication(),
-                        appLabel = uiState.value.settings.displayLabelFor(target),
+                        appLabel = curSettings.displayLabelFor(target),
                         budgetMinutes = budgetMin
                     )
                 }
-                dismissFrictionChallenge(countAsResisted = false)
                 launchAppImmediately(target)
                 if (budgetMin > 0) {
                     showStatusBanner("BUDGET // ${budgetMin}M REMINDER SET")
                 }
             }
-
-            FrictionEvaluation.MISMATCHED -> {
-                soundEngine.playError(uiState.value.settings.retroSoundsEnabled)
-                overlayState.update {
-                    it.copy(
-                        frictionChallenge = current.copy(
-                            enteredDigits = "",
-                            mismatchCount = current.mismatchCount + 1
-                        )
-                    )
-                }
-            }
+            null -> Unit
         }
     }
 
@@ -1390,10 +1666,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun launchAppImmediately(app: AppEntry) {
+    private fun launchAppImmediately(app: AppEntry, recordRecent: Boolean = true) {
         val launched = appRepo.launchApp(app, liteMode = uiState.value.settings.litePerformanceMode)
         if (launched) {
-            viewModelScope.launch { settingsRepo.recordRecentAppLaunch(app.componentKey) }
+            if (recordRecent) {
+                viewModelScope.launch { settingsRepo.recordRecentAppLaunch(app.componentKey) }
+            }
             overlayState.update {
                 it.copy(
                     isDrawerOpen = false,
@@ -1481,7 +1759,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun buildBackupJson(): String = LauncherBackupCodec.exportToJson(uiState.value.settings)
+    suspend fun buildBackupJsonAsync(): String =
+        LauncherBackupCodec.exportToJson(settingsRepo.settingsFlow.first())
 
     fun notifyBackupExported(success: Boolean) {
         if (success) {
@@ -1493,17 +1772,25 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun notifyBackupImportFailed() {
+        soundEngine.playError(uiState.value.settings.retroSoundsEnabled)
+        showStatusBanner("BACKUP IMPORT FAILED")
+    }
+
     fun restoreFromBackupJson(rawJson: String) {
-        val result = LauncherBackupCodec.importFromJson(rawJson, uiState.value.settings)
-        result.onSuccess { restored ->
-            viewModelScope.launch {
+        viewModelScope.launch {
+            val base = settingsRepo.settingsFlow.first()
+            val result = withContext(Dispatchers.Default) {
+                LauncherBackupCodec.importFromJson(rawJson, base)
+            }
+            result.onSuccess { restored ->
                 settingsRepo.applyRestoredSettings(restored)
                 soundEngine.playConfirm(restored.retroSoundsEnabled)
                 showStatusBanner("CONFIG RESTORED FROM JSON")
+            }.onFailure { err ->
+                soundEngine.playError(base.retroSoundsEnabled)
+                showStatusBanner("INVALID BACKUP: ${err.message ?: "ERROR"}")
             }
-        }.onFailure { err ->
-            soundEngine.playError(uiState.value.settings.retroSoundsEnabled)
-            showStatusBanner("INVALID BACKUP: ${err.message ?: "ERROR"}")
         }
     }
 
@@ -1617,12 +1904,27 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         playKeySound()
         viewModelScope.launch {
             settingsRepo.setTheme(themeId)
-            showStatusBanner("THEME // ${themeId.displayName}")
-            val cur = uiState.value
-            if (cur.settings.wallpaperAutoSyncStatic && !cur.isLiveWallpaperActive) {
+            val curSettings = settingsRepo.settingsFlow.first()
+            val nowTime = LocalTime.now()
+            val policy = FocusScheduleLogic.resolveEffectivePolicy(
+                settings = curSettings.copy(themeId = themeId),
+                minuteOfDay = nowTime.hour * 60 + nowTime.minute,
+                isSystemDarkMode = DeviceProfileLogic.isSystemDarkMode(getApplication())
+            )
+            if (policy.effectiveThemeId != themeId) {
+                val reason = if (policy.activeProfile != ActiveScheduleProfile.NONE) {
+                    policy.activeProfile.displayName
+                } else {
+                    "SYSTEM SYNC"
+                }
+                showStatusBanner("THEME SAVED (OVERRIDDEN BY $reason)")
+            } else {
+                showStatusBanner("THEME // ${themeId.displayName}")
+            }
+            if (curSettings.wallpaperAutoSyncStatic && !overlayState.value.isLiveWallpaperActive) {
                 applyStaticWallpaperInternal(
                     target = WallpaperTarget.BOTH,
-                    themeOverride = themeId,
+                    themeOverride = policy.effectiveThemeId,
                     silent = true
                 )
             }
@@ -1853,11 +2155,20 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun toggleWorkProfilePaused() {
         playKeySound()
-        appRepo.toggleWorkProfilePaused()
-        refreshSystemPermissions()
-        showStatusBanner(
-            if (appRepo.isWorkProfilePaused()) "WORK PROFILE PAUSED" else "WORK PROFILE ACTIVE"
-        )
+        viewModelScope.launch {
+            val (requested, nextPaused) = withContext(Dispatchers.IO) {
+                val currentlyPaused = appRepo.isWorkProfilePaused()
+                val ok = appRepo.toggleWorkProfilePaused()
+                ok to !currentlyPaused
+            }
+            if (requested) {
+                overlayState.update { it.copy(isWorkProfilePaused = nextPaused) }
+                showStatusBanner(if (nextPaused) "WORK PROFILE PAUSED" else "WORK PROFILE ACTIVE")
+            } else {
+                refreshSystemPermissions()
+                showStatusBanner("WORK PROFILE TOGGLE UNAVAILABLE")
+            }
+        }
     }
 
     fun onContactsPermissionResult() {
@@ -1947,16 +2258,43 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun applyLunarPreset(darkVariant: Boolean) {
         soundEngine.playConfirm(uiState.value.settings.retroSoundsEnabled)
+        val requestedTheme = if (darkVariant) LauncherThemeId.LUNAR_DARK else LauncherThemeId.LUNAR_CHALK
         viewModelScope.launch {
             settingsRepo.applyLunarPreset(darkVariant)
-            showStatusBanner(
-                if (darkVariant) "MOONMARK // LUNAR DARK FLIGHT DECK"
-                else "MOONMARK // LUNAR CHALK FLIGHT DECK"
+            val curSettings = settingsRepo.settingsFlow.first()
+            val nowTime = LocalTime.now()
+            val policy = FocusScheduleLogic.resolveEffectivePolicy(
+                settings = curSettings.copy(themeId = requestedTheme),
+                minuteOfDay = nowTime.hour * 60 + nowTime.minute,
+                isSystemDarkMode = DeviceProfileLogic.isSystemDarkMode(getApplication())
             )
+            if (policy.effectiveThemeId != requestedTheme) {
+                val reason = if (policy.activeProfile != ActiveScheduleProfile.NONE) {
+                    policy.activeProfile.displayName
+                } else {
+                    "SYSTEM SYNC"
+                }
+                showStatusBanner("LUNAR DECK APPLIED (THEME OVERRIDDEN BY $reason)")
+            } else {
+                showStatusBanner(
+                    if (darkVariant) "MOONMARK // LUNAR DARK FLIGHT DECK"
+                    else "MOONMARK // LUNAR CHALK FLIGHT DECK"
+                )
+            }
+            if (curSettings.wallpaperAutoSyncStatic && !overlayState.value.isLiveWallpaperActive) {
+                applyStaticWallpaperInternal(
+                    target = WallpaperTarget.BOTH,
+                    themeOverride = policy.effectiveThemeId,
+                    silent = true
+                )
+            }
         }
     }
 
     fun cycleTheme() {
+        val nowMs = SystemClock.elapsedRealtime()
+        if (nowMs - lastThemeCycleMs < 220L) return
+        lastThemeCycleMs = nowMs
         val all = LauncherThemeId.entries
         val current = uiState.value.settings.themeId
         val next = all[(all.indexOf(current) + 1) % all.size]
@@ -2075,13 +2413,17 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun showStatusBanner(message: String) {
+    fun showStatusBanner(message: String) {
         bannerJob?.cancel()
         overlayState.update { it.copy(statusBanner = message) }
         bannerJob = viewModelScope.launch {
             delay(2_200L)
             overlayState.update { it.copy(statusBanner = null) }
         }
+    }
+
+    companion object {
+        private const val RESUME_REFRESH_DEBOUNCE_MS = 30_000L
     }
 }
 
@@ -2101,5 +2443,6 @@ private data class DerivedAppsSnapshot(
     val drawerApps: List<AppEntry>,
     val drawerSections: List<AppSection>,
     val hiddenApps: List<AppEntry>,
-    val vaultedApps: List<AppEntry>
+    val vaultedApps: List<AppEntry>,
+    val totalVisibleAppsCount: Int
 )

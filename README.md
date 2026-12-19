@@ -1,6 +1,6 @@
-# Moonmark Launcher (`v1.0.0`)
+# Moonmark Launcher (`v1.1.0`)
 
-A minimalist, retro-futuristic **Android Home Launcher**, **Procedural Live + Static Wallpaper Engine**, and **Bilingual System Keyboard (EN / فارسی)** built with **Kotlin + Jetpack Compose** — engineered to stay ultra-lightweight (`~1.9 MB` R8 release APK) across both flagship phones and low-RAM **8-inch tablets (Android 8.0 / 8.1+)**.
+A minimalist, retro-futuristic **Android Home Launcher**, **Procedural Live + Static Wallpaper Engine**, and **Bilingual System Keyboard (EN / فارسی)** built with **Kotlin + Jetpack Compose** — engineered to stay ultra-lightweight (`~1.8 MB` R8 release APK) across both flagship phones and low-RAM **8-inch tablets (Android 8.0 / 8.1+)**.
 
 ---
 
@@ -98,6 +98,10 @@ All bundled pixel fonts are licensed under the **SIL Open Font License 1.1**:
 - [VT323](https://fonts.google.com/specimen/VT323)
 
 ---
+
+## Privacy & Open-Source Notices
+- See [PRIVACY.md](PRIVACY.md) for Moonmark's offline-first privacy policy and permission disclosures.
+- See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for bundled font and audio attributions.
 
 ## License
 Moonmark Launcher is licensed under the [MIT License](LICENSE).

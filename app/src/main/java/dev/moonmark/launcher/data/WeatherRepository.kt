@@ -1,35 +1,35 @@
 package dev.moonmark.launcher.data
 
 import dev.moonmark.launcher.model.CityPreset
+import dev.moonmark.launcher.model.SimpleJson
 import dev.moonmark.launcher.model.WeatherSnapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
 
 /**
- * Dependency-free parser for Open-Meteo JSON payloads (100% JVM unit-testable without org.json stubs).
+ * Dependency-free parser for Open-Meteo JSON payloads powered by [SimpleJson].
  */
 object WeatherJsonParser {
-
-    private val NUMBER_PATTERN = Regex("""-?\d+(?:\.\d+)?""")
 
     fun parseForecast(
         json: String,
         cityName: String,
         nowMs: Long
     ): WeatherSnapshot? {
-        val currentBlock = extractObjectBlock(json, "\"current\"") ?: return null
-        val dailyBlock = extractObjectBlock(json, "\"daily\"")
+        val root = runCatching { SimpleJson.parseObject(json) }.getOrNull() ?: return null
+        val current = root["current"] as? Map<*, *> ?: return null
+        val daily = root["daily"] as? Map<*, *>
 
-        val temp = extractDouble(currentBlock, "temperature_2m") ?: return null
-        val humidity = extractDouble(currentBlock, "relative_humidity_2m")?.toInt() ?: 50
-        val wmoCode = extractDouble(currentBlock, "weather_code")?.toInt() ?: 0
+        val temp = (current["temperature_2m"] as? Number)?.toDouble()?.takeIf { it.isFinite() } ?: return null
+        val humidity = (current["relative_humidity_2m"] as? Number)?.toInt() ?: 50
+        val wmoCode = (current["weather_code"] as? Number)?.toInt() ?: 0
 
-        val maxTemp = dailyBlock?.let { extractFirstArrayDouble(it, "temperature_2m_max") } ?: (temp + 3.0)
-        val minTemp = dailyBlock?.let { extractFirstArrayDouble(it, "temperature_2m_min") } ?: (temp - 3.0)
+        val maxTemp = ((daily?.get("temperature_2m_max") as? List<*>)?.firstOrNull() as? Number)
+            ?.toDouble()?.takeIf { it.isFinite() } ?: (temp + 3.0)
+        val minTemp = ((daily?.get("temperature_2m_min") as? List<*>)?.firstOrNull() as? Number)
+            ?.toDouble()?.takeIf { it.isFinite() } ?: (temp - 3.0)
 
         return WeatherSnapshot(
             cityName = cityName.uppercase(Locale.US),
@@ -46,73 +46,14 @@ object WeatherJsonParser {
     }
 
     fun parseFirstCity(json: String): CityPreset? {
-        val resultsIdx = json.indexOf("\"results\"")
-        if (resultsIdx < 0) return null
-        val arrayStart = json.indexOf('[', resultsIdx)
-        if (arrayStart < 0) return null
-        val objStart = json.indexOf('{', arrayStart)
-        if (objStart < 0) return null
-        val objEnd = findMatchingBrace(json, objStart) ?: return null
-        val block = json.substring(objStart, objEnd + 1)
-
-        val name = extractString(block, "name") ?: return null
-        val lat = extractDouble(block, "latitude") ?: return null
-        val lon = extractDouble(block, "longitude") ?: return null
+        val root = runCatching { SimpleJson.parseObject(json) }.getOrNull() ?: return null
+        val first = (root["results"] as? List<*>)?.firstOrNull() as? Map<*, *> ?: return null
+        val name = (first["name"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val lat = (first["latitude"] as? Number)?.toDouble()?.takeIf { it.isFinite() && it in -90.0..90.0 }
+            ?: return null
+        val lon = (first["longitude"] as? Number)?.toDouble()?.takeIf { it.isFinite() && it in -180.0..180.0 }
+            ?: return null
         return CityPreset(name = name.uppercase(Locale.US), latitude = lat, longitude = lon)
-    }
-
-    private fun extractObjectBlock(json: String, keyLiteral: String): String? {
-        val idx = json.indexOf(keyLiteral)
-        if (idx < 0) return null
-        val braceStart = json.indexOf('{', idx + keyLiteral.length)
-        if (braceStart < 0) return null
-        val braceEnd = findMatchingBrace(json, braceStart) ?: return null
-        return json.substring(braceStart, braceEnd + 1)
-    }
-
-    private fun findMatchingBrace(text: String, openIndex: Int): Int? {
-        var depth = 0
-        var inString = false
-        var escaped = false
-        for (i in openIndex until text.length) {
-            val c = text[i]
-            if (escaped) {
-                escaped = false
-                continue
-            }
-            if (c == '\\' && inString) {
-                escaped = true
-                continue
-            }
-            if (c == '"') {
-                inString = !inString
-                continue
-            }
-            if (!inString) {
-                if (c == '{') depth++
-                else if (c == '}') {
-                    depth--
-                    if (depth == 0) return i
-                }
-            }
-        }
-        return null
-    }
-
-    private fun extractDouble(block: String, key: String): Double? {
-        val regex = Regex(""""$key"\s*:\s*(-?\d+(?:\.\d+)?)""")
-        return regex.find(block)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
-    }
-
-    private fun extractFirstArrayDouble(block: String, key: String): Double? {
-        val regex = Regex(""""$key"\s*:\s*\[([^\]]*)]""")
-        val inner = regex.find(block)?.groupValues?.getOrNull(1) ?: return null
-        return NUMBER_PATTERN.find(inner)?.value?.toDoubleOrNull()
-    }
-
-    private fun extractString(block: String, key: String): String? {
-        val regex = Regex(""""$key"\s*:\s*"([^"]+)"""")
-        return regex.find(block)?.groupValues?.getOrNull(1)
     }
 }
 
@@ -124,6 +65,8 @@ class WeatherRepository {
         longitude: Double
     ): Result<WeatherSnapshot> = withContext(Dispatchers.IO) {
         runCatching {
+            require(latitude.isFinite() && latitude in -90.0..90.0) { "INVALID LATITUDE" }
+            require(longitude.isFinite() && longitude in -180.0..180.0) { "INVALID LONGITUDE" }
             val urlStr = String.format(
                 Locale.US,
                 "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f" +
@@ -132,7 +75,7 @@ class WeatherRepository {
                 latitude,
                 longitude
             )
-            val body = httpGet(urlStr)
+            val body = SafeHttp.getUtf8(urlStr, connectTimeoutMs = 8_000, readTimeoutMs = 8_000)
             WeatherJsonParser.parseForecast(
                 json = body,
                 cityName = cityName,
@@ -145,24 +88,8 @@ class WeatherRepository {
         runCatching {
             val encoded = URLEncoder.encode(query.trim(), "UTF-8")
             val urlStr = "https://geocoding-api.open-meteo.com/v1/search?name=$encoded&count=1&language=en&format=json"
-            val body = httpGet(urlStr)
+            val body = SafeHttp.getUtf8(urlStr, connectTimeoutMs = 8_000, readTimeoutMs = 8_000)
             WeatherJsonParser.parseFirstCity(body) ?: error("CITY NOT FOUND")
-        }
-    }
-
-    private fun httpGet(urlStr: String): String {
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 8_000
-            readTimeout = 8_000
-            setRequestProperty("User-Agent", "MoonmarkLauncher/1.0")
-        }
-        try {
-            val code = conn.responseCode
-            if (code !in 200..299) error("HTTP $code")
-            return conn.inputStream.bufferedReader().use { it.readText() }
-        } finally {
-            conn.disconnect()
         }
     }
 }

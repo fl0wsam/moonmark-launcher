@@ -330,21 +330,22 @@ object AiQuotaLogic {
      * }
      */
     fun parseSyncJson(rawJson: String, nowMs: Long): Map<AiProviderId, AiQuotaHint> {
+        val root = runCatching { SimpleJson.parseObject(rawJson) }.getOrNull() ?: return emptyMap()
         val out = LinkedHashMap<AiProviderId, AiQuotaHint>()
-        val blockRegex = Regex(""""([a-zA-Z0-9_-]+)"\s*:\s*\{([^{}]*)\}""")
-        val numRegex = Regex(""""([a-zA-Z0-9_]+)"\s*:\s*(-?\d+)""")
-        val strRegex = Regex(""""([a-zA-Z0-9_]+)"\s*:\s*"([^"]*)"""")
 
-        for (match in blockRegex.findAll(rawJson)) {
-            val provider = AiProviderId.fromKeyOrNull(match.groupValues[1]) ?: continue
-            val body = match.groupValues[2]
-            val nums = numRegex.findAll(body).associate { it.groupValues[1].lowercase(Locale.US) to it.groupValues[2].toIntOrNull() }
-            val strs = strRegex.findAll(body).associate { it.groupValues[1].lowercase(Locale.US) to it.groupValues[2] }
-
-            val remaining = nums["remaining"] ?: nums["remainingpercent"] ?: nums["percent"] ?: continue
-            val resetMins = nums["resetminutes"] ?: nums["resetinminutes"] ?: 0
-            val renewalDay = nums["renewalday"]
-            val plan = strs["plan"]?.uppercase(Locale.US)?.take(8)
+        for ((rawKey, rawVal) in root) {
+            val provider = AiProviderId.fromKeyOrNull(rawKey) ?: continue
+            val body = rawVal as? Map<*, *> ?: continue
+            val normalized = LinkedHashMap<String, Any?>()
+            for ((k, v) in body) {
+                if (k is String) normalized[k.lowercase(Locale.US)] = v
+            }
+            val remainingNum = (normalized["remaining"] ?: normalized["remainingpercent"] ?: normalized["percent"]) as? Number
+                ?: continue
+            val remaining = remainingNum.toDouble().let { if (it.isFinite()) it.toInt() else continue }
+            val resetMins = ((normalized["resetminutes"] ?: normalized["resetinminutes"]) as? Number)?.toInt() ?: 0
+            val renewalDay = (normalized["renewalday"] as? Number)?.toInt()
+            val plan = (normalized["plan"] as? String)?.trim()?.takeIf { it.isNotEmpty() }?.uppercase(Locale.US)?.take(8)
 
             out[provider] = AiQuotaHint(
                 remainingPercent = remaining.coerceIn(0, 100),
@@ -371,7 +372,7 @@ object AiQuotaCodec {
             val manualStr = item.manualRemainingPercent?.toString() ?: ""
             listOf(
                 item.provider.name,
-                item.planLabel.replace("\t", " ").replace("\n", " ").trim().ifBlank { item.provider.defaultPlan },
+                CodecText.escape(item.planLabel.trim()).ifBlank { item.provider.defaultPlan },
                 item.renewalDayOfMonth.coerceIn(1, 31).toString(),
                 item.windowHours.coerceIn(1, 168).toString(),
                 item.estimatedActiveMinutesCap.coerceIn(10, 300).toString(),
@@ -386,14 +387,14 @@ object AiQuotaCodec {
         if (raw.isBlank()) return AiQuotaDefaults.defaultServices()
 
         val parsed = LinkedHashMap<AiProviderId, AiServiceConfig>()
-        raw.split(RECORD_SEP).filter { it.isNotBlank() }.forEach { line ->
+        CodecText.splitLines(raw).forEach { line ->
             val parts = line.split(FIELD_SEP)
             if (parts.size < 7) return@forEach
             val provider = runCatching { AiProviderId.valueOf(parts[0]) }.getOrNull() ?: return@forEach
             val def = defaultsByProvider.getValue(provider)
             parsed[provider] = AiServiceConfig(
                 provider = provider,
-                planLabel = parts[1].ifBlank { def.planLabel },
+                planLabel = CodecText.unescape(parts[1]).ifBlank { def.planLabel },
                 renewalDayOfMonth = parts[2].toIntOrNull()?.coerceIn(1, 31) ?: def.renewalDayOfMonth,
                 windowHours = parts[3].toIntOrNull()?.coerceIn(1, 168) ?: def.windowHours,
                 estimatedActiveMinutesCap = parts[4].toIntOrNull()?.coerceIn(10, 300) ?: def.estimatedActiveMinutesCap,

@@ -27,7 +27,7 @@ class DetoxReminderReceiver : BroadcastReceiver() {
         const val CHANNEL_ID = "moonmark_detox_nudges"
         const val EXTRA_APP_LABEL = "extra_app_label"
         const val EXTRA_BUDGET_MINUTES = "extra_budget_minutes"
-        private const val NOTIF_ID = 4091
+        private const val BASE_NOTIF_ID = 4091
 
         fun ensureChannel(context: Context) {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -57,22 +57,23 @@ class DetoxReminderReceiver : BroadcastReceiver() {
             val returnIntent = Intent(context, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             }
+            val notifId = (appLabel.hashCode() and 0x0FFFFFFF) + BASE_NOTIF_ID
             val pi = PendingIntent.getActivity(
                 context,
-                NOTIF_ID,
+                notifId,
                 returnIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
             val notification = Notification.Builder(context, CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_launcher_foreground)
+                .setSmallIcon(R.drawable.ic_launcher_monochrome)
                 .setContentTitle("MOONMARK // ${budgetMinutes}M BUDGET COMPLETE")
                 .setContentText("Still intentional on ${appLabel.uppercase()}? Tap to return Home.")
                 .setContentIntent(pi)
                 .setAutoCancel(true)
                 .build()
 
-            nm.notify(NOTIF_ID, notification)
+            nm.notify(notifId, notification)
         }
     }
 }
@@ -92,6 +93,9 @@ object DetoxReminderScheduler {
         }
     }
 
+    private fun requestCodeFor(appLabel: String): Int =
+        (appLabel.hashCode() and 0x0FFFFFFF) + REQUEST_CODE
+
     fun scheduleBudgetNudge(
         context: Context,
         appLabel: String,
@@ -105,9 +109,10 @@ object DetoxReminderScheduler {
             putExtra(DetoxReminderReceiver.EXTRA_APP_LABEL, appLabel)
             putExtra(DetoxReminderReceiver.EXTRA_BUDGET_MINUTES, budgetMinutes)
         }
+        val requestCode = requestCodeFor(appLabel)
         val pi = PendingIntent.getBroadcast(
             context,
-            REQUEST_CODE,
+            requestCode,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -118,12 +123,12 @@ object DetoxReminderScheduler {
         }
     }
 
-    fun cancelPendingNudge(context: Context) {
+    fun cancelPendingNudge(context: Context, appLabel: String) {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         val intent = Intent(context, DetoxReminderReceiver::class.java)
         val pi = PendingIntent.getBroadcast(
             context,
-            REQUEST_CODE,
+            requestCodeFor(appLabel),
             intent,
             PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
         ) ?: return

@@ -12,11 +12,9 @@ import dev.moonmark.launcher.model.AiQuotaLogic
 import dev.moonmark.launcher.model.AiQuotaSnapshot
 import dev.moonmark.launcher.model.AiServiceConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.net.HttpURLConnection
-import java.net.URL
 import java.time.LocalDate
 
 data class WindowUsageStats(
@@ -28,6 +26,8 @@ class AiQuotaRepository(
     private val context: Context,
     private val healthUsageRepo: HealthAndUsageRepository
 ) {
+    private val syncMutex = Mutex()
+    private var lastSyncedUrl: String = ""
     private var lastSyncedHints: Map<AiProviderId, AiQuotaHint> = emptyMap()
     private var lastSyncedAtMs: Long = 0L
 
@@ -45,19 +45,36 @@ class AiQuotaRepository(
 
         val cleanUrl = syncUrl.trim()
         val fifteenMinMs = 15L * 60L * 1000L
-        if (cleanUrl.startsWith("http://") || cleanUrl.startsWith("https://")) {
-            val stale = (nowMs - lastSyncedAtMs) >= fifteenMinMs
-            if (forceRemoteSync || stale) {
-                fetchRemoteSyncJson(cleanUrl, nowMs).onSuccess { parsed ->
-                    lastSyncedHints = parsed
-                    lastSyncedAtMs = nowMs
-                }.onFailure {
-                    syncError = "SYNC OFFLINE"
+        val (syncedHints, syncedAt) = syncMutex.withLock {
+            if (cleanUrl.isEmpty()) {
+                lastSyncedUrl = ""
+                lastSyncedHints = emptyMap()
+                lastSyncedAtMs = 0L
+            } else if (!SafeHttp.isValidHttpsUrl(cleanUrl)) {
+                if (lastSyncedUrl != cleanUrl) {
+                    lastSyncedUrl = cleanUrl
+                    lastSyncedHints = emptyMap()
+                    lastSyncedAtMs = 0L
+                }
+                syncError = "HTTPS REQUIRED"
+            } else {
+                val urlChanged = cleanUrl != lastSyncedUrl
+                if (urlChanged) {
+                    lastSyncedUrl = cleanUrl
+                    lastSyncedHints = emptyMap()
+                    lastSyncedAtMs = 0L
+                }
+                val stale = (nowMs - lastSyncedAtMs) >= fifteenMinMs
+                if (forceRemoteSync || stale) {
+                    fetchRemoteSyncJson(cleanUrl, nowMs).onSuccess { parsed ->
+                        lastSyncedHints = parsed
+                        lastSyncedAtMs = nowMs
+                    }.onFailure {
+                        syncError = "SYNC OFFLINE"
+                    }
                 }
             }
-        } else {
-            lastSyncedHints = emptyMap()
-            lastSyncedAtMs = 0L
+            lastSyncedHints to lastSyncedAtMs
         }
 
         val maxWindowHours = configs.maxOfOrNull { it.windowHours }?.coerceIn(1, 168) ?: 5
@@ -82,7 +99,7 @@ class AiQuotaRepository(
                 activeMinutesInWindow = windowUsage.activeMinutes,
                 firstActiveTimestampMs = windowUsage.firstEventTimestampMs,
                 notifHint = notifHints[cfg.provider],
-                syncedHint = lastSyncedHints[cfg.provider],
+                syncedHint = syncedHints[cfg.provider],
                 nowMs = nowMs,
                 today = today,
                 appInstalled = installed
@@ -94,7 +111,7 @@ class AiQuotaRepository(
             hasUsageAccess = hasUsage,
             hasNotificationAccess = hasNotificationAccess,
             isSyncing = false,
-            lastSyncedAtMs = lastSyncedAtMs,
+            lastSyncedAtMs = syncedAt,
             syncError = syncError
         )
     }
@@ -214,18 +231,13 @@ class AiQuotaRepository(
 
     private fun fetchRemoteSyncJson(urlStr: String, nowMs: Long): Result<Map<AiProviderId, AiQuotaHint>> =
         runCatching {
-            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 4_000
-                readTimeout = 4_000
-                setRequestProperty("Accept", "application/json")
-            }
-            try {
-                if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode}")
-                val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
-                AiQuotaLogic.parseSyncJson(body, nowMs)
-            } finally {
-                conn.disconnect()
-            }
+            val body = SafeHttp.getUtf8(
+                urlStr = urlStr,
+                connectTimeoutMs = 4_000,
+                readTimeoutMs = 4_000,
+                accept = "application/json",
+                maxBytes = 256 * 1024
+            )
+            AiQuotaLogic.parseSyncJson(body, nowMs)
         }
 }

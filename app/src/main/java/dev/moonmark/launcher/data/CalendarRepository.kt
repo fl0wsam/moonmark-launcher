@@ -71,8 +71,12 @@ class CalendarRepository(private val context: Context) {
                     val beginMs = cursor.getLong(2)
                     val allDay = cursor.getInt(3) == 1
 
-                    val startZdt = Instant.ofEpochMilli(beginMs).atZone(zone)
+                    val startZdt = Instant.ofEpochMilli(beginMs).atZone(
+                        if (allDay) java.time.ZoneOffset.UTC else zone
+                    )
                     val eventDate = startZdt.toLocalDate()
+                    // In positive UTC offsets (e.g. UTC+3:30), yesterday's UTC all-day event overlaps early morning local time
+                    if (allDay && eventDate < today) continue
                     val dayLabel = when {
                         eventDate == today -> "TODAY"
                         eventDate == today.plusDays(1) -> "TMRW"
