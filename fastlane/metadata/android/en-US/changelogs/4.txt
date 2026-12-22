@@ -1,0 +1,4 @@
+• Built-in GitHub Releases Auto-Updater: automatically checks fl0wsam/moonmark-launcher for new releases, verifies SHA-256 checksum & APK package identity over HTTPS-only GitHub hosts, and installs via Android PackageInstaller (with seamless unattended updates on Android 12+ and 1-tap Home update banner)
+• Usage-Ordered Home Screen: apps on the first page and inside Smart Folders automatically sort with the most recently used apps at the top
+• 1-Tap Home Order Switcher (REC / ALL / PIN) right on the Essentials card and in Settings, plus optional Android Usage Access sync for externally launched apps
+• Backup & restore support for auto-update and Home sort mode preferences

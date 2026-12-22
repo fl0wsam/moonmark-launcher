@@ -1,4 +1,4 @@
-# Moonmark Launcher (`v1.2.0`)
+# Moonmark Launcher (`v1.3.0`)
 
 A minimalist, retro-futuristic **Android Home Launcher**, **Procedural Live + Static Wallpaper Engine**, and **Bilingual System Keyboard (EN / فارسی)** built with **Kotlin + Jetpack Compose** — engineered to stay ultra-lightweight (`~1.8 MB` R8 release APK) across both flagship phones and low-RAM **8-inch tablets (Android 8.0 / 8.1+)**.
 
@@ -58,7 +58,8 @@ A minimalist, retro-futuristic **Android Home Launcher**, **Procedural Live + St
 - **Work Profile & Private Space Support:** Multi-profile `LauncherApps` integration with `[W]` badges and a 1-tap pause/resume Work toggle.
 - **Persian Solar Hijri (Shamsi) Calendar:** Switch effortlessly between `GREGORIAN`, `SHAMSI`, and `DUAL` modes across Home, Lunar Dial, and Dynamic Calendar icon.
 - **Swipeable Widget Bay (11 Modular Widgets):** Weather & World Clock, AI Quota Tracker, 7-Day Habits Matrix, Calendar Agenda & D-Day Countdown, Dot-Matrix Pedometer & Screen Time, Hardware Controls, Pomodoro Focus Timer, Magnetic Compass, Media Transport Deck, Quick Checklist, and **Multi-Slot Native Android Widgets** (up to 5 third-party widgets with `S / M / L` heights).
-- **Drag & Drop Essentials, Smart Folders & Flexible Dock:** Drag icons in `ORD` mode, compact `1×1` & enlarged `2×2` Smart Folders, `HARDWARE BAR` or `4-APP QUICK DOCK`, full-screen gestures, Home-button action, and a **30-Second Quick Setup Wizard**.
+- **Drag & Drop Essentials, Usage-Ordered Home, Smart Folders & Flexible Dock:** Home apps & Smart Folders automatically surface your most recently used apps first (`REC` / `ALL` / `PIN` 1-tap toggle, with optional Android UsageStats sync), drag icons in `ORD` mode, compact `1×1` & enlarged `2×2` Smart Folders, `HARDWARE BAR` or `4-APP QUICK DOCK`, full-screen gestures, Home-button action, and a **30-Second Quick Setup Wizard**.
+- **Built-In GitHub Auto-Updater:** Checks `fl0wsam/moonmark-launcher` Releases automatically (every 6 hours or on demand in Settings), verifies APK **SHA-256** checksum & package identity over HTTPS-only GitHub hosts, and installs seamlessly via Android `PackageInstaller`.
 
 ### Intentional Focus, Detox & Privacy
 - **Friction Keypad Gate & Intent Time Budget:** Random `4 / 6 / 8`-digit challenge + breathing pause + `2M / 5M / 15M / FREE` reminders and daily/lifetime **Resisted Impulses** scorecard.
