@@ -25,6 +25,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.moonmark.launcher.model.AppLanguageMode
 import dev.moonmark.launcher.model.BottomDockMode
 import dev.moonmark.launcher.model.CalendarDisplayMode
 import dev.moonmark.launcher.model.DisplayContrastPreset
@@ -36,10 +37,12 @@ import dev.moonmark.launcher.model.LauncherIconStyle
 import dev.moonmark.launcher.model.LunarDialComplication
 import dev.moonmark.launcher.model.LunarDialFaceMode
 import dev.moonmark.launcher.theme.LauncherThemeId
+import dev.moonmark.launcher.theme.LocalAppStrings
 import dev.moonmark.launcher.theme.LocalLauncherPalette
 import dev.moonmark.launcher.theme.OrbitalStripeColors
 import dev.moonmark.launcher.theme.PixelFontChoice
 import dev.moonmark.launcher.theme.fontFamilyFor
+import dev.moonmark.launcher.theme.forBilingualText
 import dev.moonmark.launcher.theme.paletteFor
 import dev.moonmark.launcher.ui.LauncherUiState
 import dev.moonmark.launcher.ui.components.MonoCard
@@ -50,9 +53,11 @@ import dev.moonmark.launcher.ui.components.PixelDivider
 internal fun DefaultHomeSectionCard(
     state: LauncherUiState,
     onOpenHomeSettings: () -> Unit,
-    onReopenSetupWizard: () -> Unit
+    onReopenSetupWizard: () -> Unit,
+    onSelectAppLanguageMode: (AppLanguageMode) -> Unit = {}
 ) {
     val palette = LocalLauncherPalette.current
+    val strings = LocalAppStrings.current
     val settings = state.settings
     MonoCard(emphasized = !state.isDefaultLauncher) {
         Row(
@@ -62,23 +67,20 @@ internal fun DefaultHomeSectionCard(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "DEFAULT HOME LAUNCHER",
-                    style = MaterialTheme.typography.labelMedium,
+                    text = strings.defaultHomeTitle,
+                    style = MaterialTheme.typography.labelMedium.forBilingualText(strings.defaultHomeTitle),
                     color = palette.inkMuted
                 )
                 Spacer(modifier = Modifier.height(4.dp))
+                val homeStatus = if (state.isDefaultLauncher) strings.defaultHomeActive else strings.defaultHomeInactive
                 Text(
-                    text = if (state.isDefaultLauncher) {
-                        "ACTIVE // MOONMARK IS HOME"
-                    } else {
-                        "NOT DEFAULT HOME YET"
-                    },
-                    style = MaterialTheme.typography.titleSmall,
+                    text = homeStatus,
+                    style = MaterialTheme.typography.titleSmall.forBilingualText(homeStatus),
                     color = if (state.isDefaultLauncher) palette.ink else palette.accent
                 )
             }
             MonoHardwareKey(
-                label = if (state.isDefaultLauncher) "CHANGE" else "SET HOME",
+                label = if (state.isDefaultLauncher) strings.btnChange else strings.btnSetHome,
                 onClick = onOpenHomeSettings,
                 accent = !state.isDefaultLauncher,
                 compact = true,
@@ -87,12 +89,38 @@ internal fun DefaultHomeSectionCard(
         }
         Spacer(modifier = Modifier.height(10.dp))
         MonoHardwareKey(
-            label = "RUN 30-SECOND QUICK SETUP WIZARD",
+            label = strings.btnQuickSetupWizard,
             onClick = onReopenSetupWizard,
             compact = true,
             hapticsEnabled = settings.hapticsEnabled,
             modifier = Modifier.fillMaxWidth()
         )
+
+        Spacer(modifier = Modifier.height(12.dp))
+        PixelDivider()
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Text(
+            text = strings.appLanguageTitle,
+            style = MaterialTheme.typography.labelMedium.forBilingualText(strings.appLanguageTitle),
+            color = palette.inkMuted
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            AppLanguageMode.entries.forEach { langMode ->
+                MonoHardwareKey(
+                    label = "${langMode.shortCode} // ${langMode.displayName}",
+                    onClick = { onSelectAppLanguageMode(langMode) },
+                    filled = settings.appLanguageMode == langMode,
+                    compact = true,
+                    hapticsEnabled = settings.hapticsEnabled,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
     }
 }
 

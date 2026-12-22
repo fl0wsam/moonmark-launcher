@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,12 +17,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.moonmark.launcher.BuildConfig
@@ -32,6 +36,7 @@ import dev.moonmark.launcher.model.AppUpdateStatus
 import dev.moonmark.launcher.model.FrictionMode
 import dev.moonmark.launcher.model.GestureAction
 import dev.moonmark.launcher.model.HomeWidgetType
+import dev.moonmark.launcher.theme.LocalAppStrings
 import dev.moonmark.launcher.theme.LocalLauncherPalette
 import dev.moonmark.launcher.theme.forBilingualText
 import dev.moonmark.launcher.ui.LauncherUiState
@@ -54,9 +59,11 @@ internal fun FrictionDetoxSectionCard(
     onToggleNightDetox: () -> Unit,
     onCycleNightWindow: () -> Unit,
     onCycleNightTheme: () -> Unit,
-    onToggleIntentBudget: () -> Unit
+    onToggleIntentBudget: () -> Unit,
+    onClearAllDailyLimits: () -> Unit = {}
 ) {
     val palette = LocalLauncherPalette.current
+    val strings = LocalAppStrings.current
     val settings = state.settings
     MonoCard {
         val resistRate = DetoxStatsLogic.resistRatePercent(
@@ -81,6 +88,84 @@ internal fun FrictionDetoxSectionCard(
                     "${settings.totalImpulsesResisted} TOTAL // $resistRate%",
                     style = MaterialTheme.typography.titleSmall,
                     color = palette.ink
+                )
+            }
+        }
+
+        // 7-Day Detox History Pixel Bar Chart
+        val sevenDays = remember(settings.detoxHistory7d) {
+            DetoxStatsLogic.lastSevenDays(settings.detoxHistory7d)
+        }
+        val maxResisted = (sevenDays.maxOfOrNull { it.resisted } ?: 0).coerceAtLeast(1)
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = strings.detox7DayTitle,
+            style = MaterialTheme.typography.labelSmall.forBilingualText(strings.detox7DayTitle),
+            color = palette.inkMuted
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.Bottom
+        ) {
+            sevenDays.forEach { rec ->
+                val frac = (rec.resisted.toFloat() / maxResisted.toFloat()).coerceIn(0f, 1f)
+                val barHeight = (6 + (frac * 24f)).dp
+                val dayShort = rec.dateIso.takeLast(2)
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Bottom
+                ) {
+                    Text(
+                        text = if (rec.resisted > 0) "${rec.resisted}" else "·",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (rec.resisted > 0) palette.accentText else palette.inkMuted
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.62f)
+                            .height(barHeight)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(if (rec.resisted > 0) palette.accent else palette.border)
+                    )
+                    Text(
+                        text = dayShort,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.inkMuted
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                val limHdr = "${strings.dailyLimitsActiveTitle} [${settings.appDailyLimitsMinutes.size}]"
+                Text(
+                    text = limHdr,
+                    style = MaterialTheme.typography.labelMedium.forBilingualText(limHdr),
+                    color = palette.ink
+                )
+                Text(
+                    text = "LONG-PRESS ANY APP TO SET 15M / 30M / 60M DAILY LIMIT",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.inkMuted
+                )
+            }
+            if (settings.appDailyLimitsMinutes.isNotEmpty()) {
+                MonoHardwareKey(
+                    label = strings.btnClearLimits,
+                    onClick = onClearAllDailyLimits,
+                    compact = true,
+                    hapticsEnabled = settings.hapticsEnabled
                 )
             }
         }
@@ -645,9 +730,14 @@ internal fun BackupAboutSectionCard(
     onInstallUpdate: () -> Unit,
     onOpenReleaseNotes: () -> Unit,
     onExportBackup: () -> Unit,
-    onImportBackup: () -> Unit
+    onImportBackup: () -> Unit,
+    onClearCrashLog: () -> Unit = {},
+    onCrashLogCopied: () -> Unit = {}
 ) {
     val palette = LocalLauncherPalette.current
+    val strings = LocalAppStrings.current
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
     val settings = state.settings
     val hapticsEnabled = settings.hapticsEnabled
     val update = state.appUpdate
@@ -809,6 +899,68 @@ internal fun BackupAboutSectionCard(
         Spacer(modifier = Modifier.height(12.dp))
 
         Text(
+            text = strings.crashLogHeader,
+            style = MaterialTheme.typography.labelMedium.forBilingualText(strings.crashLogHeader),
+            color = palette.inkMuted
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        val crashLog = state.lastCrashLog
+        if (crashLog.isNullOrBlank()) {
+            Text(
+                text = strings.crashLogEmpty,
+                style = MaterialTheme.typography.labelSmall.forBilingualText(strings.crashLogEmpty),
+                color = palette.inkMuted
+            )
+        } else {
+            val boxShape = RoundedCornerShape(palette.iconCornerRadius)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(boxShape)
+                    .background(palette.background)
+                    .border(1.dp, palette.accent, boxShape)
+                    .padding(10.dp)
+            ) {
+                Text(
+                    text = crashLog,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.ink,
+                    maxLines = 8,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                MonoHardwareKey(
+                    label = strings.btnCopy,
+                    onClick = {
+                        clipboard.setText(AnnotatedString(crashLog))
+                        onCrashLogCopied()
+                    },
+                    filled = true,
+                    compact = true,
+                    hapticsEnabled = hapticsEnabled,
+                    modifier = Modifier.weight(1f)
+                )
+                MonoHardwareKey(
+                    label = strings.btnClearLog,
+                    onClick = onClearCrashLog,
+                    accent = true,
+                    compact = true,
+                    hapticsEnabled = hapticsEnabled,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        PixelDivider()
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Text(
             text = "MOONMARK LAUNCHER // V${BuildConfig.VERSION_NAME} (SUITE: LAUNCHER + WALLPAPER + KEYBOARD)",
             style = MaterialTheme.typography.titleSmall,
             color = palette.ink
@@ -833,7 +985,7 @@ internal fun SettingsSectionHeader(title: String) {
     val palette = LocalLauncherPalette.current
     Text(
         text = title,
-        style = MaterialTheme.typography.labelLarge,
+        style = MaterialTheme.typography.labelLarge.forBilingualText(title),
         color = palette.accent,
         modifier = Modifier.padding(top = 4.dp)
     )
@@ -902,7 +1054,7 @@ internal fun SettingsToggleRow(
     ) {
         Text(
             text = title,
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelMedium.forBilingualText(title),
             color = palette.ink,
             modifier = Modifier.weight(1f)
         )

@@ -35,6 +35,7 @@ import dev.moonmark.launcher.model.KeyboardHeightPreset
 import dev.moonmark.launcher.model.KeyboardLanguage
 import dev.moonmark.launcher.model.WallpaperStyle
 import dev.moonmark.launcher.model.WallpaperTarget
+import dev.moonmark.launcher.theme.LocalAppStrings
 import dev.moonmark.launcher.theme.LocalLauncherPalette
 import dev.moonmark.launcher.theme.forBilingualText
 import dev.moonmark.launcher.ui.LauncherUiState
@@ -331,10 +332,13 @@ fun KeyboardStudioCard(
         hapticStrength: KeyboardHapticStrength?,
         longPressDelayMs: Int?
     ) -> Unit = { _, _, _ -> },
+    onToggleSuggestions: () -> Unit = {},
+    onClearUserWords: () -> Unit = {},
     onOpenEnableKeyboardSettings: () -> Unit,
     onOpenKeyboardPicker: () -> Unit
 ) {
     val palette = LocalLauncherPalette.current
+    val strings = LocalAppStrings.current
     val settings = state.settings
     val kbStatus = state.keyboardStatus
     var testInputText by remember { mutableStateOf("") }
@@ -539,6 +543,36 @@ fun KeyboardStudioCard(
             checked = settings.keyboardCompactPersianRow,
             onToggle = { onUpdateErgonomics(!settings.keyboardCompactPersianRow, null, null) }
         )
+        StudioToggleRow(
+            title = strings.kbSuggestionsToggle,
+            checked = settings.keyboardSuggestionsEnabled,
+            onToggle = onToggleSuggestions
+        )
+        if (settings.keyboardSuggestionsEnabled) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val dictText = "${strings.kbLearnedWordsPrefix} ${settings.keyboardUserWords.size}"
+                Text(
+                    text = dictText,
+                    style = MaterialTheme.typography.labelSmall.forBilingualText(dictText),
+                    color = palette.inkMuted,
+                    modifier = Modifier.weight(1f)
+                )
+                if (settings.keyboardUserWords.isNotEmpty()) {
+                    MonoHardwareKey(
+                        label = strings.btnClear,
+                        onClick = onClearUserWords,
+                        compact = true,
+                        hapticsEnabled = settings.hapticsEnabled
+                    )
+                }
+            }
+        }
 
         Spacer(modifier = Modifier.height(10.dp))
         Text(
@@ -615,7 +649,7 @@ private fun StudioToggleRow(
     ) {
         Text(
             text = title,
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelMedium.forBilingualText(title),
             color = palette.ink,
             modifier = Modifier.weight(1f)
         )

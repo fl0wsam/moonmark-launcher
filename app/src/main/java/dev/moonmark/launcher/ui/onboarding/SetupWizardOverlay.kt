@@ -37,13 +37,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.moonmark.launcher.model.AppLanguageMode
 import dev.moonmark.launcher.model.BottomDockMode
 import dev.moonmark.launcher.model.CalendarDisplayMode
 import dev.moonmark.launcher.model.LauncherIconStyle
 import dev.moonmark.launcher.model.WallpaperTarget
 import dev.moonmark.launcher.theme.LauncherThemeId
+import dev.moonmark.launcher.theme.LocalAppStrings
 import dev.moonmark.launcher.theme.LocalLauncherFonts
 import dev.moonmark.launcher.theme.LocalLauncherPalette
+import dev.moonmark.launcher.theme.forBilingualText
 import dev.moonmark.launcher.theme.paletteFor
 import dev.moonmark.launcher.ui.LauncherUiState
 import dev.moonmark.launcher.ui.components.DotStatusIndicator
@@ -59,6 +62,7 @@ import dev.moonmark.launcher.ui.components.PixelProgressBar
 fun SetupWizardOverlay(
     state: LauncherUiState,
     onSelectTheme: (LauncherThemeId) -> Unit,
+    onSelectAppLanguageMode: (AppLanguageMode) -> Unit = {},
     onSelectCalendarMode: (CalendarDisplayMode) -> Unit,
     onSelectIconStyle: (LauncherIconStyle) -> Unit,
     onSelectDockMode: (BottomDockMode) -> Unit,
@@ -71,6 +75,7 @@ fun SetupWizardOverlay(
 ) {
     val palette = LocalLauncherPalette.current
     val fonts = LocalLauncherFonts.current
+    val strings = LocalAppStrings.current
     val settings = state.settings
     var step by remember { mutableIntStateOf(0) }
     val totalSteps = 3
@@ -106,14 +111,15 @@ fun SetupWizardOverlay(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     DotStatusIndicator(active = true, size = 9.dp)
+                    val wizHdr = "${strings.wizardTitlePrefix} [${step + 1}/$totalSteps]"
                     Text(
-                        text = "MOONMARK // 30S SETUP [${step + 1}/$totalSteps]",
-                        style = MaterialTheme.typography.titleSmall,
+                        text = wizHdr,
+                        style = MaterialTheme.typography.titleSmall.forBilingualText(wizHdr),
                         color = palette.ink
                     )
                 }
                 MonoHardwareKey(
-                    label = "SKIP",
+                    label = strings.btnSkip,
                     onClick = onFinish,
                     compact = true,
                     hapticsEnabled = settings.hapticsEnabled
@@ -136,6 +142,21 @@ fun SetupWizardOverlay(
             ) {
                 when (step) {
                     0 -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            AppLanguageMode.entries.forEach { langMode ->
+                                MonoHardwareKey(
+                                    label = "${langMode.shortCode} // ${langMode.displayName}",
+                                    onClick = { onSelectAppLanguageMode(langMode) },
+                                    filled = settings.appLanguageMode == langMode,
+                                    compact = true,
+                                    hapticsEnabled = settings.hapticsEnabled,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
                         Text(
                             text = "01 // PICK YOUR VISUAL SIGNATURE",
                             fontFamily = fonts.displayFamily,
@@ -365,7 +386,7 @@ fun SetupWizardOverlay(
             ) {
                 if (step > 0) {
                     MonoHardwareKey(
-                        label = "< BACK",
+                        label = strings.btnBack,
                         onClick = { step-- },
                         compact = true,
                         hapticsEnabled = settings.hapticsEnabled,
@@ -373,7 +394,7 @@ fun SetupWizardOverlay(
                     )
                 }
                 MonoHardwareKey(
-                    label = if (step < totalSteps - 1) "NEXT >" else "ENTER MOONMARK",
+                    label = if (step < totalSteps - 1) strings.btnNext else strings.btnEnterMoonmark,
                     onClick = {
                         if (step < totalSteps - 1) step++ else onFinish()
                     },

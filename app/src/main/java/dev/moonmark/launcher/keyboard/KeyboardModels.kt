@@ -85,6 +85,7 @@ data class KeyboardRuntimeState(
     val enterLabel: String = "RET",
     val fieldSupportsAutoCap: Boolean = true,
     val forceAsciiNumeric: Boolean = false,
+    val suggestions: List<String> = emptyList(),
     val lastShiftTapMs: Long = 0L,
     val lastSpaceTapMs: Long = 0L
 )

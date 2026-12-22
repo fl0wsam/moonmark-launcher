@@ -148,4 +148,117 @@ object PersianCalendarLogic {
         }
         return sb.toString()
     }
+
+    fun shamsiMonthLength(year: Int, month: Int): Int = when (month) {
+        in 1..6 -> 31
+        in 7..11 -> 30
+        12 -> if (toGregorian(year, 12, 30) != null) 30 else 29
+        else -> 30
+    }
+
+    fun addShamsiMonths(year: Int, month: Int, delta: Int): Pair<Int, Int> {
+        val total = (year * 12 + (month - 1)) + delta
+        val newYear = Math.floorDiv(total, 12).coerceIn(1300, 1550)
+        val newMonth = Math.floorMod(total, 12) + 1
+        return newYear to newMonth
+    }
+
+    /**
+     * Returns 0 = Saturday (شنبه) .. 6 = Friday (جمعه) for Shamsi calendar grids.
+     */
+    fun persianWeekdayIndex(dow: DayOfWeek): Int = when (dow) {
+        DayOfWeek.SATURDAY -> 0
+        DayOfWeek.SUNDAY -> 1
+        DayOfWeek.MONDAY -> 2
+        DayOfWeek.TUESDAY -> 3
+        DayOfWeek.WEDNESDAY -> 4
+        DayOfWeek.THURSDAY -> 5
+        DayOfWeek.FRIDAY -> 6
+    }
+
+    fun buildShamsiMonthGrid(
+        year: Int,
+        month: Int,
+        today: LocalDate,
+        persianScript: Boolean = false
+    ): CalendarMonthGrid {
+        val length = shamsiMonthLength(year, month)
+        val firstGreg = toGregorian(year, month, 1) ?: today
+        val leading = persianWeekdayIndex(firstGreg.dayOfWeek)
+        val sampleShamsi = ShamsiDate(year, month, 1)
+        val cells = (1..length).map { d ->
+            val gDate = firstGreg.plusDays((d - 1).toLong())
+            CalendarMonthCell(
+                dayNumber = d,
+                gregorianDate = gDate,
+                isToday = gDate == today
+            )
+        }
+        val titlePrimary = if (persianScript) {
+            "${sampleShamsi.monthPersian} ${toPersianDigits(year.toString())}"
+        } else {
+            "${sampleShamsi.monthLatin} $year"
+        }
+        val lastGreg = firstGreg.plusDays((length - 1).toLong())
+        val titleSecondary = if (firstGreg.month == lastGreg.month) {
+            "${firstGreg.month.name.take(3)} ${firstGreg.year}"
+        } else {
+            "${firstGreg.month.name.take(3)}–${lastGreg.month.name.take(3)} ${lastGreg.year}"
+        }
+        val headers = if (persianScript) {
+            listOf("ش", "ی", "د", "س", "چ", "پ", "ج")
+        } else {
+            listOf("SH", "YK", "DS", "SS", "CH", "PJ", "JM")
+        }
+        return CalendarMonthGrid(
+            titlePrimary = titlePrimary,
+            titleSecondary = titleSecondary,
+            weekdayHeaders = headers,
+            leadingBlanks = leading,
+            cells = cells,
+            isShamsi = true
+        )
+    }
+
+    fun buildGregorianMonthGrid(
+        year: Int,
+        month: Int,
+        today: LocalDate
+    ): CalendarMonthGrid {
+        val first = LocalDate.of(year, month, 1)
+        val length = first.lengthOfMonth()
+        val leading = first.dayOfWeek.value - 1 // Monday = 0 .. Sunday = 6
+        val cells = (1..length).map { d ->
+            val gDate = LocalDate.of(year, month, d)
+            CalendarMonthCell(
+                dayNumber = d,
+                gregorianDate = gDate,
+                isToday = gDate == today
+            )
+        }
+        val shamsiStart = fromGregorian(first)
+        return CalendarMonthGrid(
+            titlePrimary = "${first.month.name} $year",
+            titleSecondary = "${shamsiStart.monthShortLatin} ${shamsiStart.year}",
+            weekdayHeaders = listOf("MO", "TU", "WE", "TH", "FR", "SA", "SU"),
+            leadingBlanks = leading,
+            cells = cells,
+            isShamsi = false
+        )
+    }
 }
+
+data class CalendarMonthCell(
+    val dayNumber: Int,
+    val gregorianDate: LocalDate,
+    val isToday: Boolean
+)
+
+data class CalendarMonthGrid(
+    val titlePrimary: String,
+    val titleSecondary: String,
+    val weekdayHeaders: List<String>,
+    val leadingBlanks: Int,
+    val cells: List<CalendarMonthCell>,
+    val isShamsi: Boolean
+)

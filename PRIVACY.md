@@ -4,7 +4,9 @@
 
 ## Data Stored on Your Device
 
-All launcher configuration (theme, widgets, folders, habits, checklist items, shortcuts, keyboard preferences, and salted PBKDF2-HMAC-SHA256 Private Vault PIN hashes) is stored locally in Jetpack DataStore inside the app's private storage directory. DataStore files are explicitly excluded from Android cloud backup and device-to-device transfer (`backup_rules.xml` and `data_extraction_rules.xml`).
+All launcher configuration (theme, widgets, folders, habits, checklist items, shortcuts, per-app daily limits, 7-day detox stats, keyboard preferences, optional local personal word-frequency dictionary, and salted PBKDF2-HMAC-SHA256 Private Vault PIN hashes) is stored locally in Jetpack DataStore inside the app's private storage directory. DataStore files are explicitly excluded from Android cloud backup and device-to-device transfer (`backup_rules.xml` and `data_extraction_rules.xml`).
+
+If an unexpected crash occurs, an offline local crash handler records only the latest stacktrace (bounded to 16 KB, zero personal data) in private app storage (`filesDir/last_crash.txt`) so you can inspect, copy, or clear it inside Settings (`10 // UPDATES, BACKUP & DIAGNOSTICS`). It is never uploaded automatically.
 
 ## Optional Network Requests
 
@@ -30,7 +32,7 @@ Moonmark makes outbound **HTTPS-only** requests strictly for three user-controll
 | `POST_NOTIFICATIONS` (opt-in) | Delivers local Mindful Nudge reminders when an intentional app-budget timer ends. | Never |
 | `USE_BIOMETRIC` | Unlocks the Private Vault via Android's system `BiometricPrompt` / device lock screen. | Never |
 | `SET_WALLPAPER` / `BIND_WALLPAPER` | Renders the procedural live wallpaper and exports static wallpapers locally. | Never |
-| `BIND_INPUT_METHOD` | Provides the offline bilingual EN/FA Moonmark Keyboard. Keystrokes are never logged, uploaded, or persisted; sensitive clipboard entries (`EXTRA_IS_SENSITIVE`) and password fields are excluded from clipboard paste hints. | Never |
+| `BIND_INPUT_METHOD` | Provides the offline bilingual EN/FA Moonmark Keyboard with offline word suggestions & optional local personal dictionary (can be disabled or cleared anytime in Settings). Password/sensitive input fields and `EXTRA_IS_SENSITIVE` clipboard entries are never learned or persisted. | Never |
 
 ## Contact
 

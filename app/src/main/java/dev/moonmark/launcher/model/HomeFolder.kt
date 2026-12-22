@@ -128,6 +128,85 @@ object AppLastUsedCodec {
     }
 }
 
+object AppIntMapCodec {
+    private const val FIELD_SEP = '\t'
+    private const val RECORD_SEP = '\n'
+
+    fun encode(values: Map<String, Int>, maxEntries: Int = 250): String {
+        if (values.isEmpty()) return ""
+        return values.entries
+            .asSequence()
+            .filter { it.key.isNotBlank() && it.value > 0 }
+            .sortedByDescending { it.value }
+            .take(maxEntries.coerceAtLeast(1))
+            .joinToString(RECORD_SEP.toString()) { (k, v) ->
+                "${CodecText.escape(k)}$FIELD_SEP$v"
+            }
+    }
+
+    fun decode(raw: String, maxEntries: Int = 250): Map<String, Int> {
+        val out = LinkedHashMap<String, Int>()
+        CodecText.splitLines(raw).forEach { line ->
+            if (out.size >= maxEntries) return@forEach
+            val parts = line.split(FIELD_SEP, limit = 2)
+            if (parts.size == 2) {
+                val k = CodecText.unescape(parts[0])
+                val v = parts[1].trim().toIntOrNull() ?: 0
+                if (k.isNotBlank() && v > 0) {
+                    out[k] = v
+                }
+            }
+        }
+        return out
+    }
+}
+
+@Immutable
+data class DetoxDayRecord(
+    val dateIso: String,
+    val resisted: Int = 0,
+    val unlocks: Int = 0,
+    val screenMinutes: Long = 0L
+)
+
+object DetoxHistoryCodec {
+    private const val FIELD_SEP = '\t'
+    private const val RECORD_SEP = '\n'
+    const val MAX_DAYS = 14
+
+    fun encode(history: Map<String, DetoxDayRecord>): String {
+        if (history.isEmpty()) return ""
+        return history.values
+            .asSequence()
+            .filter { it.dateIso.isNotBlank() }
+            .sortedBy { it.dateIso }
+            .toList()
+            .takeLast(MAX_DAYS)
+            .joinToString(RECORD_SEP.toString()) { rec ->
+                "${CodecText.escape(rec.dateIso)}$FIELD_SEP${rec.resisted.coerceAtLeast(0)}$FIELD_SEP${rec.unlocks.coerceAtLeast(0)}$FIELD_SEP${rec.screenMinutes.coerceAtLeast(0L)}"
+            }
+    }
+
+    fun decode(raw: String): Map<String, DetoxDayRecord> {
+        val out = LinkedHashMap<String, DetoxDayRecord>()
+        CodecText.splitLines(raw).forEach { line ->
+            val parts = line.split(FIELD_SEP, limit = 4)
+            if (parts.size >= 3) {
+                val dateIso = CodecText.unescape(parts[0]).trim()
+                if (dateIso.isNotBlank()) {
+                    out[dateIso] = DetoxDayRecord(
+                        dateIso = dateIso,
+                        resisted = (parts[1].toIntOrNull() ?: 0).coerceAtLeast(0),
+                        unlocks = (parts[2].toIntOrNull() ?: 0).coerceAtLeast(0),
+                        screenMinutes = (parts.getOrNull(3)?.toLongOrNull() ?: 0L).coerceAtLeast(0L)
+                    )
+                }
+            }
+        }
+        return out
+    }
+}
+
 object EssentialsOrderLogic {
     fun moveItem(list: List<String>, key: String, delta: Int): List<String> {
         val idx = list.indexOf(key)

@@ -12,12 +12,50 @@ enum class FrictionEvaluation {
 
 object FrictionGateLogic {
 
+    fun dailyLimitMinutesFor(
+        componentKey: String,
+        settings: LauncherSettings
+    ): Int {
+        val exact = settings.appDailyLimitsMinutes[componentKey] ?: 0
+        if (exact > 0) return exact
+        val pkg = componentKey.substringBefore('/')
+        return settings.appDailyLimitsMinutes[pkg] ?: 0
+    }
+
+    fun isDailyLimitExceeded(
+        componentKey: String,
+        settings: LauncherSettings,
+        packageUsageMinutesToday: Map<String, Long> = emptyMap()
+    ): Boolean {
+        val limitMin = dailyLimitMinutesFor(componentKey, settings)
+        if (limitMin <= 0) return false
+        val pkg = componentKey.substringBefore('/')
+        val usedMin = packageUsageMinutesToday[pkg] ?: 0L
+        return usedMin >= limitMin.toLong()
+    }
+
+    fun effectiveChallengeParams(
+        baseCodeLength: Int,
+        baseCooldownSeconds: Int,
+        limitExceeded: Boolean
+    ): Pair<Int, Int> {
+        return if (limitExceeded) {
+            maxOf(baseCodeLength, 6).coerceIn(4, 8) to maxOf(baseCooldownSeconds, 5).coerceIn(0, 10)
+        } else {
+            baseCodeLength.coerceIn(4, 8) to baseCooldownSeconds.coerceIn(0, 10)
+        }
+    }
+
     fun shouldRequireFriction(
         componentKey: String,
         settings: LauncherSettings,
         focusLockActive: Boolean = false,
-        effectiveModeOverride: FrictionMode? = null
+        effectiveModeOverride: FrictionMode? = null,
+        packageUsageMinutesToday: Map<String, Long> = emptyMap()
     ): Boolean {
+        if (isDailyLimitExceeded(componentKey, settings, packageUsageMinutesToday)) {
+            return true
+        }
         if (focusLockActive && componentKey !in settings.pinnedComponents) {
             return true
         }

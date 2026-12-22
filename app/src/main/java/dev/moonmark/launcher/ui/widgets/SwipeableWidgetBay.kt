@@ -64,7 +64,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.moonmark.launcher.domain.BreakTrackerLogic
+import dev.moonmark.launcher.domain.DetoxStatsLogic
+import dev.moonmark.launcher.domain.PersianCalendarLogic
 import dev.moonmark.launcher.icon.LocalDynamicIconTime
+import dev.moonmark.launcher.model.CalendarDisplayMode
 import dev.moonmark.launcher.theme.forBilingualText
 import dev.moonmark.launcher.ui.LocalCompassFlow
 import dev.moonmark.launcher.ui.LocalFocusTimerFlow
@@ -255,6 +258,7 @@ fun SwipeableWidgetBay(
                 HomeWidgetType.AI_QUOTA -> AiQuotaCard(state, callbacks)
                 HomeWidgetType.HABITS_MATRIX -> HabitsMatrixCard(state, callbacks)
                 HomeWidgetType.CALENDAR_COUNTDOWN -> CalendarCountdownCard(state, callbacks)
+                HomeWidgetType.MONTHLY_CALENDAR -> MonthlyCalendarCard(state, callbacks)
                 HomeWidgetType.PEDOMETER_SCREENTIME -> PedometerScreenTimeCard(state, callbacks)
                 HomeWidgetType.HARDWARE_CONTROLS -> HardwareControlsCard(state, callbacks)
                 HomeWidgetType.FOCUS_POMODORO -> FocusPomodoroCard(state, callbacks)
@@ -1356,6 +1360,250 @@ private fun CalendarCountdownCard(
                 }
             }
         }
+
+        // 7-day Detox & Screen-Time Pixel Trend Strip
+        val todayDate = LocalDynamicIconTime.current.date
+        val weekHistory = remember(settings.detoxHistory7d, todayDate) {
+            DetoxStatsLogic.lastSevenDays(settings.detoxHistory7d, todayDate)
+        }
+        val hasAnyTrend = weekHistory.any { it.resisted > 0 || it.screenMinutes > 0L }
+        if (hasAnyTrend) {
+            Spacer(modifier = Modifier.height(8.dp))
+            PixelDivider()
+            Spacer(modifier = Modifier.height(6.dp))
+            val maxVal = weekHistory.maxOf { maxOf(it.resisted.toLong(), it.screenMinutes / 15L) }.coerceAtLeast(1L)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom
+            ) {
+                Text(
+                    text = "7D DETOX",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.inkMuted
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    weekHistory.forEachIndexed { idx, rec ->
+                        val isTodayCol = idx == weekHistory.lastIndex
+                        val metric = if (rec.resisted > 0) rec.resisted.toLong() else rec.screenMinutes / 15L
+                        val hDp = (4f + (metric.toFloat() / maxVal.toFloat()).coerceIn(0f, 1f) * 16f).dp
+                        val barColor = when {
+                            rec.resisted > 0 && isTodayCol -> palette.accent
+                            rec.resisted > 0 -> palette.ink
+                            rec.screenMinutes > 0L -> palette.borderStrong
+                            else -> palette.border
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(10.dp)
+                                .height(hDp)
+                                .clip(RoundedCornerShape(if (palette.isRetroSquare) 1.dp else 3.dp))
+                                .background(barColor)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MonthlyCalendarCard(
+    state: LauncherUiState,
+    callbacks: WidgetBayCallbacks
+) {
+    val palette = LocalLauncherPalette.current
+    val settings = state.settings
+    val today = LocalDynamicIconTime.current.date
+    val defaultShamsi = settings.calendarDisplayMode != CalendarDisplayMode.GREGORIAN
+    var useShamsi by remember(defaultShamsi) { mutableStateOf(defaultShamsi) }
+    var monthOffset by remember { mutableIntStateOf(0) }
+
+    val grid = remember(today, useShamsi, monthOffset) {
+        if (useShamsi) {
+            val todayShamsi = PersianCalendarLogic.fromGregorian(today)
+            val (targetY, targetM) = PersianCalendarLogic.addShamsiMonths(todayShamsi.year, todayShamsi.month, monthOffset)
+            PersianCalendarLogic.buildShamsiMonthGrid(
+                year = targetY,
+                month = targetM,
+                today = today,
+                persianScript = true
+            )
+        } else {
+            val target = today.withDayOfMonth(1).plusMonths(monthOffset.toLong())
+            PersianCalendarLogic.buildGregorianMonthGrid(
+                year = target.year,
+                month = target.monthValue,
+                today = today
+            )
+        }
+    }
+    val eventDates = state.agenda.eventDatesIso
+
+    MonoCard(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = grid.titlePrimary,
+                    style = MaterialTheme.typography.titleSmall.forBilingualText(grid.titlePrimary),
+                    color = palette.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = grid.titleSecondary,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.inkMuted,
+                    maxLines = 1
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                MonoHardwareKey(
+                    label = "<",
+                    onClick = {
+                        callbacks.onPlayKeySound()
+                        monthOffset--
+                    },
+                    compact = true,
+                    hapticsEnabled = settings.hapticsEnabled
+                )
+                if (monthOffset != 0) {
+                    MonoHardwareKey(
+                        label = "NOW",
+                        onClick = {
+                            callbacks.onPlayKeySound()
+                            monthOffset = 0
+                        },
+                        accent = true,
+                        compact = true,
+                        hapticsEnabled = settings.hapticsEnabled
+                    )
+                }
+                MonoHardwareKey(
+                    label = ">",
+                    onClick = {
+                        callbacks.onPlayKeySound()
+                        monthOffset++
+                    },
+                    compact = true,
+                    hapticsEnabled = settings.hapticsEnabled
+                )
+                MonoHardwareKey(
+                    label = if (useShamsi) "SHM" else "GRG",
+                    onClick = {
+                        callbacks.onPlayKeySound()
+                        useShamsi = !useShamsi
+                        monthOffset = 0
+                    },
+                    filled = useShamsi,
+                    compact = true,
+                    hapticsEnabled = settings.hapticsEnabled
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        PixelDivider()
+        Spacer(modifier = Modifier.height(6.dp))
+
+        // Weekday header row
+        Row(modifier = Modifier.fillMaxWidth()) {
+            grid.weekdayHeaders.forEachIndexed { idx, hdr ->
+                val isWeekend = (grid.isShamsi && idx == 6) || (!grid.isShamsi && idx == 6)
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = hdr,
+                        style = MaterialTheme.typography.labelSmall.forBilingualText(hdr),
+                        color = if (isWeekend) palette.accentText else palette.inkMuted,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        val totalSlots = grid.leadingBlanks + grid.cells.size
+        val rowCount = (totalSlots + 6) / 7
+        val cellShape = RoundedCornerShape(if (palette.isRetroSquare) 2.dp else 6.dp)
+        val dotShape = if (palette.isRetroSquare) RoundedCornerShape(1.dp) else CircleShape
+
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            for (r in 0 until rowCount) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    for (c in 0 until 7) {
+                        val slot = r * 7 + c
+                        val cellIdx = slot - grid.leadingBlanks
+                        val cell = grid.cells.getOrNull(cellIdx)
+                        if (cell == null) {
+                            Spacer(modifier = Modifier.weight(1f).height(24.dp))
+                        } else {
+                            val hasEvent = cell.gregorianDate.toString() in eventDates
+                            val dayText = if (grid.isShamsi) {
+                                PersianCalendarLogic.toPersianDigits(cell.dayNumber.toString())
+                            } else {
+                                cell.dayNumber.toString()
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(24.dp)
+                                    .clip(cellShape)
+                                    .background(
+                                        when {
+                                            cell.isToday -> palette.accent
+                                            hasEvent -> palette.surfaceElevated
+                                            else -> androidx.compose.ui.graphics.Color.Transparent
+                                        }
+                                    )
+                                    .then(
+                                        if (hasEvent && !cell.isToday) {
+                                            Modifier.border(1.dp, palette.border, cellShape)
+                                        } else {
+                                            Modifier
+                                        }
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        text = dayText,
+                                        style = MaterialTheme.typography.labelSmall.forBilingualText(dayText),
+                                        color = when {
+                                            cell.isToday -> palette.onAccent
+                                            c == 6 -> palette.accentText
+                                            else -> palette.ink
+                                        },
+                                        maxLines = 1
+                                    )
+                                    if (hasEvent && !cell.isToday) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(3.dp)
+                                                .clip(dotShape)
+                                                .background(palette.accent)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1504,6 +1752,53 @@ private fun PedometerScreenTimeCard(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        // 7-day Detox & Screen-Time Pixel Trend Strip
+        val todayDate = LocalDynamicIconTime.current.date
+        val weekHistory = remember(settings.detoxHistory7d, todayDate) {
+            DetoxStatsLogic.lastSevenDays(settings.detoxHistory7d, todayDate)
+        }
+        val hasAnyTrend = weekHistory.any { it.resisted > 0 || it.screenMinutes > 0L }
+        if (hasAnyTrend) {
+            Spacer(modifier = Modifier.height(8.dp))
+            PixelDivider()
+            Spacer(modifier = Modifier.height(6.dp))
+            val maxVal = weekHistory.maxOf { maxOf(it.resisted.toLong(), it.screenMinutes / 15L) }.coerceAtLeast(1L)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom
+            ) {
+                Text(
+                    text = "7D DETOX",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.inkMuted
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    weekHistory.forEachIndexed { idx, rec ->
+                        val isTodayCol = idx == weekHistory.lastIndex
+                        val metric = if (rec.resisted > 0) rec.resisted.toLong() else rec.screenMinutes / 15L
+                        val hDp = (4f + (metric.toFloat() / maxVal.toFloat()).coerceIn(0f, 1f) * 16f).dp
+                        val barColor = when {
+                            rec.resisted > 0 && isTodayCol -> palette.accent
+                            rec.resisted > 0 -> palette.ink
+                            rec.screenMinutes > 0L -> palette.borderStrong
+                            else -> palette.border
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(10.dp)
+                                .height(hDp)
+                                .clip(RoundedCornerShape(if (palette.isRetroSquare) 1.dp else 3.dp))
+                                .background(barColor)
+                        )
                     }
                 }
             }

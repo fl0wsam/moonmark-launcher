@@ -20,6 +20,7 @@ enum class HomeWidgetType(
     PIXEL_COMPASS("DOT COMPASS", "CMP", "Real-time magnetic heading dial"),
     MEDIA_DECK("MEDIA DECK", "MED", "Transport keys & live playing metadata"),
     CHECKLIST("NOTES // TASKS", "CHK", "Quick inline micro-checklist"),
+    MONTHLY_CALENDAR("MONTHLY CALENDAR", "MON", "Shamsi & Gregorian dot-matrix month calendar"),
     NATIVE_WIDGET("ANDROID WIDGET", "EXT", "Host any third-party Android widget inside MOONMARK")
 }
 
@@ -219,6 +220,7 @@ data class CalendarEventItem(
 @Immutable
 data class AgendaSnapshot(
     val events: List<CalendarEventItem> = emptyList(),
+    val eventDatesIso: Set<String> = emptySet(),
     val hasCalendarPermission: Boolean = false
 )
 
@@ -236,6 +238,7 @@ data class HealthUsageSnapshot(
     val hasActivityPermission: Boolean = false,
     val screenTimeMinutes: Long = 0L,
     val topApps: List<AppUsageItem> = emptyList(),
+    val packageMinutesToday: Map<String, Long> = emptyMap(),
     val hasUsagePermission: Boolean = false
 ) {
     val estimatedKcal: Int

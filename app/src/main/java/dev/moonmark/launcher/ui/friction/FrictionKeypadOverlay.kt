@@ -39,8 +39,10 @@ import androidx.compose.ui.unit.dp
 import dev.moonmark.launcher.icon.AppIconCache
 import dev.moonmark.launcher.model.DotGridDensity
 import dev.moonmark.launcher.model.LauncherIconStyle
+import dev.moonmark.launcher.theme.LocalAppStrings
 import dev.moonmark.launcher.theme.LocalLauncherFonts
 import dev.moonmark.launcher.theme.LocalLauncherPalette
+import dev.moonmark.launcher.theme.forBilingualText
 import dev.moonmark.launcher.ui.FrictionChallenge
 import dev.moonmark.launcher.ui.components.DotMatrixBackdrop
 import dev.moonmark.launcher.ui.components.DotStatusIndicator
@@ -73,8 +75,10 @@ fun FrictionKeypadOverlay(
 ) {
     val palette = LocalLauncherPalette.current
     val fonts = LocalLauncherFonts.current
+    val strings = LocalAppStrings.current
     val haptics = LocalHapticFeedback.current
     val shakeOffset = remember { Animatable(0f) }
+    val effectiveTotalCooldown = maxOf(cooldownTotalSeconds, challenge.cooldownTotalSeconds)
 
     LaunchedEffect(challenge.mismatchCount) {
         if (challenge.mismatchCount > 0) {
@@ -119,14 +123,14 @@ fun FrictionKeypadOverlay(
                     ) {
                         DotStatusIndicator(active = true, size = 9.dp)
                         Text(
-                            text = "// INTENTIONAL FRICTION",
-                            style = MaterialTheme.typography.labelLarge,
+                            text = strings.frictionHeader,
+                            style = MaterialTheme.typography.labelLarge.forBilingualText(strings.frictionHeader),
                             color = palette.accent
                         )
                     }
                     Text(
-                        text = "RESISTED TODAY: $resistedTodayCount",
-                        style = MaterialTheme.typography.labelSmall,
+                        text = "${strings.resistedTodayLabel} $resistedTodayCount",
+                        style = MaterialTheme.typography.labelSmall.forBilingualText(strings.resistedTodayLabel),
                         color = palette.inkMuted
                     )
                 }
@@ -150,18 +154,24 @@ fun FrictionKeypadOverlay(
                             showGuardedDot = true
                         )
                         Column(modifier = Modifier.weight(1f)) {
+                            val titleText = "${strings.openAppPromptPrefix} ${challenge.app.label.uppercase()}?"
                             Text(
-                                text = "OPEN ${challenge.app.label.uppercase()}?",
-                                style = MaterialTheme.typography.titleMedium,
+                                text = titleText,
+                                style = MaterialTheme.typography.titleMedium.forBilingualText(titleText),
                                 color = palette.ink,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Spacer(modifier = Modifier.height(2.dp))
+                            val subText = if (challenge.isDailyLimitExceeded && challenge.dailyLimitMinutes > 0) {
+                                "${strings.dailyLimitReachedPrefix} (${challenge.dailyLimitMinutes}M)"
+                            } else {
+                                strings.pauseDeliberateSub
+                            }
                             Text(
-                                text = "PAUSE & CONFIRM THIS IS DELIBERATE.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.inkMuted
+                                text = subText,
+                                style = MaterialTheme.typography.labelSmall.forBilingualText(subText),
+                                color = if (challenge.isDailyLimitExceeded) palette.accentText else palette.inkMuted
                             )
                         }
                     }
@@ -176,17 +186,17 @@ fun FrictionKeypadOverlay(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "TIME BUDGET:",
-                                style = MaterialTheme.typography.labelSmall,
+                                text = strings.timeBudgetLabel,
+                                style = MaterialTheme.typography.labelSmall.forBilingualText(strings.timeBudgetLabel),
                                 color = palette.inkMuted
                             )
                             Text(
                                 text = if (challenge.selectedBudgetMinutes > 0) {
                                     "NUDGE IN ${challenge.selectedBudgetMinutes}M"
                                 } else {
-                                    "NO TIMER"
+                                    strings.noTimerLabel
                                 },
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelSmall.forBilingualText(strings.noTimerLabel),
                                 color = if (challenge.selectedBudgetMinutes > 0) palette.accent else palette.inkMuted
                             )
                         }
@@ -221,13 +231,14 @@ fun FrictionKeypadOverlay(
                     modifier = Modifier.fillMaxWidth(),
                     contentPadding = PaddingValues(vertical = 14.dp, horizontal = 14.dp)
                 ) {
+                    val promptText = if (challenge.remainingCooldownSeconds > 0) {
+                        "BREATHE... UNLOCKS IN ${challenge.remainingCooldownSeconds}S"
+                    } else {
+                        strings.typeAccessCodePrompt
+                    }
                     Text(
-                        text = if (challenge.remainingCooldownSeconds > 0) {
-                            "BREATHE... UNLOCKS IN ${challenge.remainingCooldownSeconds}S"
-                        } else {
-                            "TYPE ACCESS CODE TO LAUNCH"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
+                        text = promptText,
+                        style = MaterialTheme.typography.labelMedium.forBilingualText(promptText),
                         color = if (challenge.remainingCooldownSeconds > 0) palette.accent else palette.inkMuted,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth()
@@ -244,9 +255,9 @@ fun FrictionKeypadOverlay(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    if (challenge.remainingCooldownSeconds > 0 && cooldownTotalSeconds > 0) {
+                    if (challenge.remainingCooldownSeconds > 0 && effectiveTotalCooldown > 0) {
                         Spacer(modifier = Modifier.height(10.dp))
-                        val progress = 1f - (challenge.remainingCooldownSeconds.toFloat() / cooldownTotalSeconds.toFloat())
+                        val progress = 1f - (challenge.remainingCooldownSeconds.toFloat() / effectiveTotalCooldown.toFloat())
                         PixelProgressBar(
                             progress = progress,
                             segments = 14,
@@ -342,7 +353,7 @@ fun FrictionKeypadOverlay(
                 Spacer(modifier = Modifier.height(2.dp))
 
                 MonoHardwareKey(
-                    label = "[ ESC ] ABORT // RESIST IMPULSE",
+                    label = strings.abortResistImpulse,
                     onClick = onAbort,
                     modifier = Modifier.fillMaxWidth(),
                     accent = true,

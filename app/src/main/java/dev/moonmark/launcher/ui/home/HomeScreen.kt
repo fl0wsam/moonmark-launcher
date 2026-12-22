@@ -74,6 +74,7 @@ import dev.moonmark.launcher.model.HomeLayoutMode
 import dev.moonmark.launcher.model.HomeWidgetType
 import dev.moonmark.launcher.model.PinnedShortcutEntry
 import kotlin.math.roundToInt
+import dev.moonmark.launcher.theme.LocalAppStrings
 import dev.moonmark.launcher.theme.LocalLauncherFonts
 import dev.moonmark.launcher.theme.LocalLauncherPalette
 import dev.moonmark.launcher.ui.LauncherUiState
@@ -504,6 +505,7 @@ private fun TopStatusStrip(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalLauncherPalette.current
+    val strings = LocalAppStrings.current
 
     Row(
         modifier = modifier
@@ -526,14 +528,15 @@ private fun TopStatusStrip(
                 .padding(vertical = 2.dp)
         ) {
             DotStatusIndicator(active = frictionActive || focusLockActive || unreadCount > 0, size = 8.dp)
+            val brandLabel = when {
+                focusLockActive -> strings.brandFocus
+                activeProfile != ActiveScheduleProfile.NONE -> "MOONMARK // ${activeProfile.badge}"
+                unreadCount > 0 -> "MOONMARK // $unreadCount ${strings.brandUnreadSuffix}"
+                else -> strings.brandOs
+            }
             Text(
-                text = when {
-                    focusLockActive -> "MOONMARK // FOCUS"
-                    activeProfile != ActiveScheduleProfile.NONE -> "MOONMARK // ${activeProfile.badge}"
-                    unreadCount > 0 -> "MOONMARK // $unreadCount NEW"
-                    else -> "MOONMARK // OS"
-                },
-                style = MaterialTheme.typography.labelLarge,
+                text = brandLabel,
+                style = MaterialTheme.typography.labelLarge.forBilingualText(brandLabel),
                 color = if (focusLockActive || unreadCount > 0 || activeProfile != ActiveScheduleProfile.NONE) {
                     palette.accentText
                 } else {
@@ -549,7 +552,7 @@ private fun TopStatusStrip(
             verticalAlignment = Alignment.CenterVertically
         ) {
             MonoHardwareKey(
-                label = if (unreadCount > 0) "● $unreadCount" else "MSG",
+                label = if (unreadCount > 0) "● $unreadCount" else strings.btnDigestEmpty,
                 onClick = onOpenDigest,
                 accent = unreadCount > 0,
                 compact = true,
@@ -562,7 +565,7 @@ private fun TopStatusStrip(
                 hapticsEnabled = hapticsEnabled
             )
             MonoHardwareKey(
-                label = "CFG",
+                label = strings.btnConfigShort,
                 onClick = onOpenSettings,
                 compact = true,
                 hapticsEnabled = hapticsEnabled
@@ -580,6 +583,7 @@ private fun HomeUpdateBanner(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalLauncherPalette.current
+    val strings = LocalAppStrings.current
     val release = update.latestRelease ?: return
     val versionTag = release.tagName.uppercase()
 
@@ -598,31 +602,31 @@ private fun HomeUpdateBanner(
                 val headline = when (update.status) {
                     AppUpdateStatus.DOWNLOADING -> {
                         val pct = (update.downloadProgress * 100f).roundToInt()
-                        if (update.totalBytes > 0L) "UPDATING $versionTag // $pct%"
-                        else "DOWNLOADING $versionTag..."
+                        if (update.totalBytes > 0L) "${strings.updateDownloadingPrefix} $versionTag // $pct%"
+                        else "${strings.updateDownloadingPrefix} $versionTag..."
                     }
-                    AppUpdateStatus.VERIFYING -> "VERIFYING $versionTag // SHA-256"
-                    AppUpdateStatus.NEEDS_INSTALL_PERMISSION -> "UPDATE READY // $versionTag"
-                    AppUpdateStatus.INSTALLING -> "INSTALLING $versionTag..."
-                    else -> "UPDATE READY // $versionTag"
+                    AppUpdateStatus.VERIFYING -> "${strings.updateVerifyingPrefix} $versionTag // SHA-256"
+                    AppUpdateStatus.NEEDS_INSTALL_PERMISSION -> "${strings.updateReadyPrefix} // $versionTag"
+                    AppUpdateStatus.INSTALLING -> "${strings.updateInstallingPrefix} $versionTag..."
+                    else -> "${strings.updateReadyPrefix} // $versionTag"
                 }
                 Text(
                     text = headline,
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.labelLarge.forBilingualText(headline),
                     color = palette.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 val subline = when (update.status) {
-                    AppUpdateStatus.DOWNLOADING -> "FETCHING VERIFIED APK FROM GITHUB"
-                    AppUpdateStatus.VERIFYING -> "CHECKING INTEGRITY & SIGNATURE"
-                    AppUpdateStatus.NEEDS_INSTALL_PERMISSION -> "ALLOW INSTALL UNKNOWN APPS TO APPLY"
-                    AppUpdateStatus.INSTALLING -> "APPLYING PACKAGE UPDATE..."
-                    else -> "VERIFIED FROM GITHUB // TAP TO UPDATE"
+                    AppUpdateStatus.DOWNLOADING -> strings.updateSubFetching
+                    AppUpdateStatus.VERIFYING -> strings.updateSubVerifying
+                    AppUpdateStatus.NEEDS_INSTALL_PERMISSION -> strings.updateSubPermission
+                    AppUpdateStatus.INSTALLING -> strings.updateSubInstalling
+                    else -> strings.updateSubReady
                 }
                 Text(
                     text = subline,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.forBilingualText(subline),
                     color = palette.inkMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -631,7 +635,7 @@ private fun HomeUpdateBanner(
             when (update.status) {
                 AppUpdateStatus.READY_TO_INSTALL -> {
                     MonoHardwareKey(
-                        label = "UPDATE",
+                        label = strings.btnUpdate,
                         onClick = onInstallUpdate,
                         accent = true,
                         compact = true,
@@ -646,7 +650,7 @@ private fun HomeUpdateBanner(
                 }
                 AppUpdateStatus.NEEDS_INSTALL_PERMISSION -> {
                     MonoHardwareKey(
-                        label = "ALLOW",
+                        label = strings.btnAllow,
                         onClick = onInstallUpdate,
                         accent = true,
                         compact = true,
@@ -939,10 +943,12 @@ private fun EssentialsDeck(
     onOpenDrawer: () -> Unit
 ) {
     val palette = LocalLauncherPalette.current
+    val strings = LocalAppStrings.current
     val settings = state.settings
     val haptics = LocalHapticFeedback.current
     val focusLockActive = state.isFocusLockActive
     val unreadCounts = state.notifications.countsByPackage
+    val anchoredSet = remember(settings.anchoredHomeKeys) { settings.anchoredHomeKeys.toSet() }
     var reorderMode by remember(settings.homeAppsSortMode) { mutableStateOf(false) }
 
     val appsByKey = remember(state.allApps) { state.allApps.associateBy { it.componentKey } }
@@ -969,21 +975,21 @@ private fun EssentialsDeck(
                     .padding(end = 6.dp)
             ) {
                 val deckTitle = if (settings.homeAppsSortMode == HomeAppsSortMode.ALL_RECENT) {
-                    "RECENT [${state.pinnedApps.size}/${settings.maxPinnedEssentials}]"
+                    "${strings.recentHeader} [${state.pinnedApps.size}/${settings.maxPinnedEssentials}]"
                 } else {
-                    "ESSENTIALS [${state.pinnedApps.size}/${settings.maxPinnedEssentials}]"
+                    "${strings.essentialsHeader} [${state.pinnedApps.size}/${settings.maxPinnedEssentials}]"
                 }
                 Text(
                     text = deckTitle,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.forBilingualText(deckTitle),
                     color = palette.inkMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 if (settings.homeAppsSortMode == HomeAppsSortMode.MANUAL && state.pinnedApps.size > 1) {
                     Text(
-                        text = if (reorderMode) "[DONE]" else "[ORD]",
-                        style = MaterialTheme.typography.labelSmall,
+                        text = if (reorderMode) "[${strings.btnDone}]" else "[ORD]",
+                        style = MaterialTheme.typography.labelSmall.forBilingualText(strings.btnDone),
                         color = palette.accentText,
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
@@ -994,7 +1000,7 @@ private fun EssentialsDeck(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 MonoHardwareKey(
-                    label = "+FLD",
+                    label = strings.btnAddFolder,
                     onClick = onCreateFolder,
                     compact = true,
                     hapticsEnabled = settings.hapticsEnabled
@@ -1002,7 +1008,8 @@ private fun EssentialsDeck(
                 MonoHardwareKey(
                     label = settings.homeAppsSortMode.shortCode,
                     onClick = onCycleHomeAppsSortMode,
-                    filled = settings.homeAppsSortMode == HomeAppsSortMode.RECENT_USAGE,
+                    filled = settings.homeAppsSortMode == HomeAppsSortMode.RECENT_USAGE ||
+                        settings.homeAppsSortMode == HomeAppsSortMode.FRECENCY,
                     accent = settings.homeAppsSortMode == HomeAppsSortMode.ALL_RECENT,
                     compact = true,
                     hapticsEnabled = settings.hapticsEnabled
@@ -1042,7 +1049,8 @@ private fun EssentialsDeck(
                                 sortMode = settings.homeAppsSortMode,
                                 appLastUsedMs = settings.appLastUsedMs,
                                 recentAppKeys = settings.recentAppKeys,
-                                systemLastUsedByPackage = state.systemLastUsedByPackage
+                                systemLastUsedByPackage = state.systemLastUsedByPackage,
+                                appLaunchCounts = settings.appLaunchCounts
                             )
                             EnlargedFolderCard(
                                 folder = folder,
@@ -1083,7 +1091,8 @@ private fun EssentialsDeck(
                                 sortMode = settings.homeAppsSortMode,
                                 appLastUsedMs = settings.appLastUsedMs,
                                 recentAppKeys = settings.recentAppKeys,
-                                systemLastUsedByPackage = state.systemLastUsedByPackage
+                                systemLastUsedByPackage = state.systemLastUsedByPackage,
+                                appLaunchCounts = settings.appLaunchCounts
                             )
                             val unread = if (settings.showNotificationDots) {
                                 folderApps.sumOf { unreadCounts[it.packageName] ?: 0 }
@@ -1111,8 +1120,8 @@ private fun EssentialsDeck(
         // Pinned Web / App Shortcuts (Chrome Add-to-Home, Telegram chats, etc.)
         if (settings.pinnedShortcuts.isNotEmpty()) {
             Text(
-                text = "PINNED SHORTCUTS (HOLD TO REMOVE)",
-                style = MaterialTheme.typography.labelSmall,
+                text = strings.pinnedShortcutsHeader,
+                style = MaterialTheme.typography.labelSmall.forBilingualText(strings.pinnedShortcutsHeader),
                 color = palette.inkMuted
             )
             Spacer(modifier = Modifier.height(6.dp))
@@ -1167,12 +1176,12 @@ private fun EssentialsDeck(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "NO ESSENTIAL APPS PINNED YET",
-                    style = MaterialTheme.typography.labelMedium,
+                    text = strings.noEssentialsYet,
+                    style = MaterialTheme.typography.labelMedium.forBilingualText(strings.noEssentialsYet),
                     color = palette.inkMuted
                 )
                 MonoHardwareKey(
-                    label = "+ BROWSE A-Z & LONG-PRESS TO PIN",
+                    label = strings.browseToPinCta,
                     onClick = onOpenDrawer,
                     filled = true,
                     compact = true,
@@ -1192,8 +1201,8 @@ private fun EssentialsDeck(
 
             if (reorderMode) {
                 Text(
-                    text = "DRAG ANY ICON TO REORDER OR USE < > ARROWS",
-                    style = MaterialTheme.typography.labelSmall,
+                    text = strings.reorderHint,
+                    style = MaterialTheme.typography.labelSmall.forBilingualText(strings.reorderHint),
                     color = palette.accent
                 )
                 Spacer(modifier = Modifier.height(8.dp))
@@ -1210,10 +1219,11 @@ private fun EssentialsDeck(
                             val flatIndex = rowIdx * cols + colIdx
                             val isBeingDragged = draggingIndex == flatIndex
                             val guarded = FrictionGateLogic.shouldRequireFriction(
-                                app.componentKey,
-                                settings,
-                                focusLockActive,
-                                state.effectivePolicy.effectiveFrictionMode
+                                componentKey = app.componentKey,
+                                settings = settings,
+                                focusLockActive = focusLockActive,
+                                effectiveModeOverride = state.effectivePolicy.effectiveFrictionMode,
+                                packageUsageMinutesToday = state.healthUsage.packageMinutesToday
                             )
                             val unread = if (settings.showNotificationDots) unreadCounts[app.packageName] ?: 0 else 0
                             val dragModifier = if (reorderMode) {
@@ -1317,11 +1327,13 @@ private fun EssentialsDeck(
                                     dynamicIconsEnabled = settings.dynamicIconsEnabled,
                                     calendarMode = settings.calendarDisplayMode
                                 )
-                                val gridAppLabel = settings.displayLabelFor(app).uppercase()
+                                val isAnchored = app.componentKey in anchoredSet &&
+                                    settings.homeAppsSortMode != HomeAppsSortMode.MANUAL
+                                val gridAppLabel = (if (isAnchored) "· " else "") + settings.displayLabelFor(app).uppercase()
                                 Text(
                                     text = gridAppLabel,
                                     style = MaterialTheme.typography.labelSmall.forBilingualText(gridAppLabel),
-                                    color = palette.ink,
+                                    color = if (isAnchored) palette.accentText else palette.ink,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     textAlign = TextAlign.Center
@@ -1365,7 +1377,8 @@ private fun EssentialsDeck(
                         componentKey = app.componentKey,
                         settings = settings,
                         focusLockActive = focusLockActive,
-                        effectiveModeOverride = state.effectivePolicy.effectiveFrictionMode
+                        effectiveModeOverride = state.effectivePolicy.effectiveFrictionMode,
+                        packageUsageMinutesToday = state.healthUsage.packageMinutesToday
                     )
                     val unread = if (settings.showNotificationDots) unreadCounts[app.packageName] ?: 0 else 0
                     val rowShape = RoundedCornerShape(palette.iconCornerRadius)
@@ -1472,6 +1485,7 @@ private fun BottomHardwareDock(
     onOpenSettings: () -> Unit
 ) {
     val palette = LocalLauncherPalette.current
+    val strings = LocalAppStrings.current
     val settings = state.settings
     val haptics = LocalHapticFeedback.current
 
@@ -1505,7 +1519,8 @@ private fun BottomHardwareDock(
                         componentKey = app.componentKey,
                         settings = settings,
                         focusLockActive = focusLockActive,
-                        effectiveModeOverride = state.effectivePolicy.effectiveFrictionMode
+                        effectiveModeOverride = state.effectivePolicy.effectiveFrictionMode,
+                        packageUsageMinutesToday = state.healthUsage.packageMinutesToday
                     )
                     Box(
                         modifier = Modifier
@@ -1545,14 +1560,14 @@ private fun BottomHardwareDock(
                 }
                 Spacer(modifier = Modifier.weight(1f))
                 MonoHardwareKey(
-                    label = "A-Z",
+                    label = strings.btnAllAppsShort,
                     onClick = onOpenDrawer,
                     filled = true,
                     compact = true,
                     hapticsEnabled = hapticsEnabled
                 )
                 MonoHardwareKey(
-                    label = "FIND",
+                    label = strings.btnFind,
                     onClick = onOpenSearch,
                     compact = true,
                     hapticsEnabled = hapticsEnabled
@@ -1574,14 +1589,14 @@ private fun BottomHardwareDock(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 MonoHardwareKey(
-                    label = "ALL APPS [A-Z] // $totalAppsCount",
+                    label = "${strings.btnAllAppsDock} // $totalAppsCount",
                     onClick = onOpenDrawer,
                     modifier = Modifier.weight(1f),
                     filled = true,
                     hapticsEnabled = hapticsEnabled
                 )
                 MonoHardwareKey(
-                    label = "FIND",
+                    label = strings.btnFind,
                     onClick = onOpenSearch,
                     hapticsEnabled = hapticsEnabled
                 )

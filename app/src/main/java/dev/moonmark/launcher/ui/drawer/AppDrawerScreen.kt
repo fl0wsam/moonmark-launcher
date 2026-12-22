@@ -67,6 +67,9 @@ import dev.moonmark.launcher.domain.TabletLayoutLogic
 import dev.moonmark.launcher.icon.AppIconCache
 import dev.moonmark.launcher.model.AppCategory
 import dev.moonmark.launcher.model.AppEntry
+import dev.moonmark.launcher.model.HabitLogic
+import dev.moonmark.launcher.model.PinnedShortcutEntry
+import dev.moonmark.launcher.theme.LocalAppStrings
 import dev.moonmark.launcher.theme.LocalLauncherFonts
 import dev.moonmark.launcher.theme.LocalLauncherPalette
 import dev.moonmark.launcher.theme.forBilingualText
@@ -96,11 +99,15 @@ fun AppDrawerScreen(
     onRequestContactsPermission: () -> Unit = {},
     onToggleWorkProfilePaused: () -> Unit = {},
     onExecuteCommand: (SpotlightCommandMatch) -> Unit = {},
+    onToggleChecklistItem: (String) -> Unit = {},
+    onToggleHabitToday: (String) -> Unit = {},
+    onLaunchPinnedShortcut: (PinnedShortcutEntry) -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalLauncherPalette.current
     val fonts = LocalLauncherFonts.current
+    val strings = LocalAppStrings.current
     val settings = state.settings
     val haptics = LocalHapticFeedback.current
     @Suppress("DEPRECATION")
@@ -136,6 +143,15 @@ fun AppDrawerScreen(
     }
     val commandMatches = remember(state.drawerSearchQuery) {
         SpotlightSearchEngine.matchCommands(state.drawerSearchQuery)
+    }
+    val matchedShortcuts = remember(state.drawerSearchQuery, settings.pinnedShortcuts) {
+        SpotlightSearchEngine.matchPinnedShortcuts(settings.pinnedShortcuts, state.drawerSearchQuery)
+    }
+    val matchedTasks = remember(state.drawerSearchQuery, settings.checklistItems) {
+        SpotlightSearchEngine.matchChecklistItems(settings.checklistItems, state.drawerSearchQuery)
+    }
+    val matchedHabits = remember(state.drawerSearchQuery, settings.habits) {
+        SpotlightSearchEngine.matchHabits(settings.habits, state.drawerSearchQuery)
     }
 
     val recentApps = remember(state.drawerApps, settings.recentAppKeys) {
@@ -232,9 +248,10 @@ fun AppDrawerScreen(
                         .padding(end = 8.dp)
                 ) {
                     DotStatusIndicator(active = true, size = 8.dp)
+                    val drawerHdr = "${strings.spotlightHeader} [${displayedApps.size}]"
                     Text(
-                        text = "SPOTLIGHT // APPS [${displayedApps.size}]",
-                        style = MaterialTheme.typography.titleMedium,
+                        text = drawerHdr,
+                        style = MaterialTheme.typography.titleMedium.forBilingualText(drawerHdr),
                         color = palette.ink,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -252,7 +269,7 @@ fun AppDrawerScreen(
                         )
                     }
                     MonoHardwareKey(
-                        label = "HOME [X]",
+                        label = strings.btnHomeClose,
                         onClick = onClose,
                         compact = true,
                         hapticsEnabled = settings.hapticsEnabled
@@ -285,8 +302,8 @@ fun AppDrawerScreen(
                 Box(modifier = Modifier.weight(1f)) {
                     if (state.drawerSearchQuery.isEmpty()) {
                         Text(
-                            text = "APPS, 450*1.15, 100 KM TO MI, /TORCH...",
-                            style = MaterialTheme.typography.bodyLarge,
+                            text = strings.spotlightPlaceholder,
+                            style = MaterialTheme.typography.bodyLarge.forBilingualText(strings.spotlightPlaceholder),
                             color = palette.inkMuted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -324,8 +341,8 @@ fun AppDrawerScreen(
                 }
                 if (state.drawerSearchQuery.isNotEmpty()) {
                     Text(
-                        text = "CLR",
-                        style = MaterialTheme.typography.labelMedium,
+                        text = strings.btnClear,
+                        style = MaterialTheme.typography.labelMedium.forBilingualText(strings.btnClear),
                         color = palette.accentText,
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
@@ -384,12 +401,13 @@ fun AppDrawerScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     if (isSearching) {
-                        // 0. Quick Slash Commands (/torch, /lock, /focus 25, /theme lunar, /vault, /mute, /dial)
+                        // 0. Quick Slash Commands (/torch, /lock, /focus 25, /theme lunar, /vault, /mute, /dial, /update, /wifi, /bt, /timer)
                         if (commandMatches.isNotEmpty()) {
                             item(key = "spotlight_cmd_hdr") {
+                                val cmdHdr = "${strings.spotlightCommandsHeader} [${commandMatches.size}]"
                                 Text(
-                                    text = "COMMANDS [${commandMatches.size}]",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = cmdHdr,
+                                    style = MaterialTheme.typography.labelSmall.forBilingualText(cmdHdr),
                                     color = palette.accent,
                                     modifier = Modifier.padding(top = 4.dp)
                                 )
@@ -431,7 +449,7 @@ fun AppDrawerScreen(
                                         )
                                     }
                                     MonoHardwareKey(
-                                        label = "RUN",
+                                        label = strings.btnRun,
                                         onClick = { onExecuteCommand(match) },
                                         accent = true,
                                         compact = true,
@@ -611,6 +629,147 @@ fun AppDrawerScreen(
                             }
                         }
 
+                        // 2b. Internal Spotlight: Pinned Shortcuts, Checklist Tasks, and Habits
+                        if (matchedShortcuts.isNotEmpty()) {
+                            item(key = "spotlight_shortcuts_hdr") {
+                                val hdr = "${strings.spotlightShortcutsHeader} [${matchedShortcuts.size}]"
+                                Text(
+                                    text = hdr,
+                                    style = MaterialTheme.typography.labelSmall.forBilingualText(hdr),
+                                    color = palette.accent,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
+                            }
+                            items(
+                                items = matchedShortcuts,
+                                key = { "sp_sc_${it.id}" }
+                            ) { sc ->
+                                val rowShape = RoundedCornerShape(palette.iconCornerRadius)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(rowShape)
+                                        .background(palette.surface)
+                                        .border(1.dp, palette.border, rowShape)
+                                        .clickable {
+                                            onLaunchPinnedShortcut(sc)
+                                            onClose()
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = ">> ${sc.label.uppercase()}",
+                                        style = MaterialTheme.typography.titleSmall.forBilingualText(sc.label),
+                                        color = palette.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    MonoHardwareKey(
+                                        label = strings.btnRun,
+                                        onClick = {
+                                            onLaunchPinnedShortcut(sc)
+                                            onClose()
+                                        },
+                                        compact = true,
+                                        hapticsEnabled = settings.hapticsEnabled
+                                    )
+                                }
+                            }
+                        }
+
+                        if (matchedTasks.isNotEmpty()) {
+                            item(key = "spotlight_tasks_hdr") {
+                                val hdr = "${strings.spotlightTasksHeader} [${matchedTasks.size}]"
+                                Text(
+                                    text = hdr,
+                                    style = MaterialTheme.typography.labelSmall.forBilingualText(hdr),
+                                    color = palette.accent,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
+                            }
+                            items(
+                                items = matchedTasks,
+                                key = { "sp_task_${it.id}" }
+                            ) { task ->
+                                val rowShape = RoundedCornerShape(palette.iconCornerRadius)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(rowShape)
+                                        .background(palette.surface)
+                                        .border(1.dp, palette.border, rowShape)
+                                        .clickable { onToggleChecklistItem(task.id) }
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = if (task.completed) "[X]" else "[ ]",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (task.completed) palette.accent else palette.ink
+                                    )
+                                    Text(
+                                        text = task.text,
+                                        style = MaterialTheme.typography.bodyMedium.forBilingualText(task.text),
+                                        color = if (task.completed) palette.inkMuted else palette.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (matchedHabits.isNotEmpty()) {
+                            item(key = "spotlight_habits_hdr") {
+                                val hdr = "${strings.spotlightHabitsHeader} [${matchedHabits.size}]"
+                                Text(
+                                    text = hdr,
+                                    style = MaterialTheme.typography.labelSmall.forBilingualText(hdr),
+                                    color = palette.accent,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
+                            }
+                            items(
+                                items = matchedHabits,
+                                key = { "sp_habit_${it.id}" }
+                            ) { habit ->
+                                val today = java.time.LocalDate.now()
+                                val doneToday = HabitLogic.isCompletedOn(habit, today)
+                                val streak = HabitLogic.currentStreak(habit, today)
+                                val rowShape = RoundedCornerShape(palette.iconCornerRadius)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(rowShape)
+                                        .background(palette.surface)
+                                        .border(1.dp, if (doneToday) palette.accent else palette.border, rowShape)
+                                        .clickable { onToggleHabitToday(habit.id) }
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    DotStatusIndicator(active = doneToday, size = 7.dp)
+                                    Text(
+                                        text = habit.title,
+                                        style = MaterialTheme.typography.bodyMedium.forBilingualText(habit.title),
+                                        color = palette.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = if (doneToday) "✓ ${streak}D" else "+1D",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (doneToday) palette.accentText else palette.inkMuted
+                                    )
+                                }
+                            }
+                        }
+
                         // 3. Matching Apps (fuzzy + acronym + Persian keyboard rescue!)
                         if (displayedApps.isNotEmpty()) {
                             val searchRows = displayedApps.chunked(drawerCols)
@@ -633,9 +792,10 @@ fun AppDrawerScreen(
                         // 4. Universal Web / Maps / Play Store quick actions
                         item(key = "spotlight_actions") {
                             MonoCard(contentPadding = PaddingValues(12.dp)) {
+                                val extHdr = "${strings.spotlightExternalPrefix} // \"${state.drawerSearchQuery.trim().uppercase()}\""
                                 Text(
-                                    text = "SEARCH EXTERNAL // \"${state.drawerSearchQuery.trim().uppercase()}\"",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = extHdr,
+                                    style = MaterialTheme.typography.labelSmall.forBilingualText(extHdr),
                                     color = palette.inkMuted,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -646,7 +806,7 @@ fun AppDrawerScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     MonoHardwareKey(
-                                        label = "WEB",
+                                        label = strings.btnWeb,
                                         onClick = { onWebSearch(state.drawerSearchQuery) },
                                         filled = displayedApps.isEmpty(),
                                         compact = true,
@@ -654,14 +814,14 @@ fun AppDrawerScreen(
                                         modifier = Modifier.weight(1f)
                                     )
                                     MonoHardwareKey(
-                                        label = "MAPS",
+                                        label = strings.btnMaps,
                                         onClick = { onMapsSearch(state.drawerSearchQuery) },
                                         compact = true,
                                         hapticsEnabled = settings.hapticsEnabled,
                                         modifier = Modifier.weight(1f)
                                     )
                                     MonoHardwareKey(
-                                        label = "PLAY",
+                                        label = strings.btnPlay,
                                         onClick = { onPlayStoreSearch(state.drawerSearchQuery) },
                                         compact = true,
                                         hapticsEnabled = settings.hapticsEnabled,
@@ -671,7 +831,7 @@ fun AppDrawerScreen(
                                 if (!state.hasContactsPermission) {
                                     Spacer(modifier = Modifier.height(8.dp))
                                     MonoHardwareKey(
-                                        label = "+ ENABLE CONTACTS IN SPOTLIGHT",
+                                        label = strings.btnEnableContacts,
                                         onClick = onRequestContactsPermission,
                                         compact = true,
                                         hapticsEnabled = settings.hapticsEnabled,
@@ -683,9 +843,10 @@ fun AppDrawerScreen(
                     } else if (displayedApps.isEmpty()) {
                         item(key = "empty_category") {
                             MonoCard(contentPadding = PaddingValues(18.dp)) {
+                                val emptyTxt = "${strings.noAppsInCategoryPrefix} ${selectedCategory.displayName}"
                                 Text(
-                                    text = "NO APPS IN ${selectedCategory.displayName}",
-                                    style = MaterialTheme.typography.labelLarge,
+                                    text = emptyTxt,
+                                    style = MaterialTheme.typography.labelLarge.forBilingualText(emptyTxt),
                                     color = palette.inkMuted
                                 )
                             }
@@ -696,8 +857,8 @@ fun AppDrawerScreen(
                             item(key = "recent_apps_strip") {
                                 MonoCard(contentPadding = PaddingValues(10.dp)) {
                                     Text(
-                                        text = "RECENT // QUICK LAUNCH",
-                                        style = MaterialTheme.typography.labelSmall,
+                                        text = strings.recentQuickLaunch,
+                                        style = MaterialTheme.typography.labelSmall.forBilingualText(strings.recentQuickLaunch),
                                         color = palette.inkMuted
                                     )
                                     Spacer(modifier = Modifier.height(8.dp))

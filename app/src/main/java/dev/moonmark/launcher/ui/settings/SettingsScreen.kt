@@ -46,6 +46,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import dev.moonmark.launcher.model.AppEntry
+import dev.moonmark.launcher.model.AppLanguageMode
 import dev.moonmark.launcher.model.BottomDockMode
 import dev.moonmark.launcher.model.CalendarDisplayMode
 import dev.moonmark.launcher.model.DisplayContrastPreset
@@ -66,7 +67,9 @@ import dev.moonmark.launcher.model.LunarDialFaceMode
 import dev.moonmark.launcher.model.WallpaperStyle
 import dev.moonmark.launcher.model.WallpaperTarget
 import dev.moonmark.launcher.theme.LauncherThemeId
+import dev.moonmark.launcher.theme.LocalAppStrings
 import dev.moonmark.launcher.theme.LocalLauncherPalette
+import dev.moonmark.launcher.theme.LauncherStrings
 import dev.moonmark.launcher.theme.PixelFontChoice
 import dev.moonmark.launcher.theme.forBilingualText
 import dev.moonmark.launcher.ui.LauncherUiState
@@ -85,58 +88,86 @@ private enum class SettingsSectionId(
     DEFAULT_HOME(
         chipLabel = "HOME",
         headerTitle = null,
-        keywords = "default home launcher setup wizard onboarding"
+        keywords = "default home launcher setup wizard onboarding language persian farsi english rtl فارسی زبان"
     ),
     THEME(
         chipLabel = "01 THEME",
         headerTitle = "01 // THEME STUDIO",
-        keywords = "theme obsidian chalk lcd amber paper terminal lunar dark light dial clock complication moon phase system sync"
+        keywords = "theme obsidian chalk lcd amber paper terminal lunar dark light dial clock complication moon phase system sync تم ساعت"
     ),
     FONT(
         chipLabel = "02 FONT",
         headerTitle = "02 // PIXEL TYPOGRAPHY",
-        keywords = "font typography display body doto departure silkscreen vt323"
+        keywords = "font typography display body doto departure silkscreen vt323 فونت"
     ),
     WALLPAPER(
         chipLabel = "03 WALL",
         headerTitle = "03 // WALLPAPER STUDIO (LIVE + STATIC)",
-        keywords = "wallpaper live static lock home backdrop scrim dim dot matrix glyph rings pixel horizon rain terminal lunar orbit phase moon ripples"
+        keywords = "wallpaper live static lock home backdrop scrim dim dot matrix glyph rings pixel horizon rain terminal lunar orbit phase moon ripples تصویر زمینه پس زمینه"
     ),
     KEYBOARD(
         chipLabel = "04 KEYB",
         headerTitle = "04 // SYSTEM KEYBOARD (EN // FA)",
-        keywords = "keyboard ime persian farsi english zwnj digits number row haptic strength long press delay compact 11 key sound"
+        keywords = "keyboard ime persian farsi english zwnj digits number row haptic strength long press delay compact 11 key sound suggestions dictionary کیبورد صفحه کلید نیم فاصله"
     ),
     ICONS_DISPLAY(
         chipLabel = "05 ICON",
         headerTitle = "05 // ICON ENGINE, DISPLAY & AUDIO",
-        keywords = "icon monochrome pixel 1-bit glyph pack dynamic calendar shamsi jalali dock columns contrast density grid 24h haptics sound audio notification dots lite tablet ram sort order recent usage manual"
+        keywords = "icon monochrome pixel 1-bit glyph pack dynamic calendar shamsi jalali dock columns contrast density grid 24h haptics sound audio notification dots lite tablet ram sort order recent usage frecency anchor manual آیکون تقویم"
     ),
     FRICTION_DETOX(
         chipLabel = "06 DETOX",
         headerTitle = "06 // INTENTIONAL FRICTION & DETOX",
-        keywords = "friction detox keypad code cooldown pause budget mindful work profile night schedule"
+        keywords = "friction detox keypad code cooldown pause budget mindful work profile night schedule daily limit history 7 day تمرکز محدودیت"
     ),
     WIDGETS(
         chipLabel = "07 WDGT",
         headerTitle = "07 // SWIPEABLE WIDGET BAY",
-        keywords = "widget bay weather city world clock zone ai quota habits countdown pedometer step goal focus pomodoro compass media checklist native"
+        keywords = "widget bay weather city world clock zone ai quota habits countdown pedometer step goal focus pomodoro compass media checklist native monthly calendar shamsi ویجت تقویم"
     ),
     GESTURES(
         chipLabel = "08 GEST",
         headerTitle = "08 // GESTURES & SEARCH",
-        keywords = "gesture swipe down left right double tap home button spotlight contacts search accessibility lock screen"
+        keywords = "gesture swipe down left right double tap home button spotlight contacts search accessibility lock screen ژست جستجو"
     ),
     VAULT(
         chipLabel = "09 VAULT",
         headerTitle = "09 // PRIVATE VAULT & HIDDEN APPS",
-        keywords = "vault private pin biometric hidden apps restore"
+        keywords = "vault private pin biometric hidden apps restore گاوصندوق مخفی"
     ),
     BACKUP(
         chipLabel = "10 SYS",
         headerTitle = "10 // UPDATES, BACKUP & ABOUT",
-        keywords = "update auto github release apk download backup export import json restore version about fonts license"
-    )
+        keywords = "update auto github release apk download backup export import json restore version about fonts license crash log diagnostics آپدیت پشتیبان خطا"
+    );
+
+    fun localizedChip(strings: LauncherStrings): String = when (this) {
+        DEFAULT_HOME -> strings.chipHome
+        THEME -> strings.chipTheme
+        FONT -> strings.chipFont
+        WALLPAPER -> strings.chipWall
+        KEYBOARD -> strings.chipKeyb
+        ICONS_DISPLAY -> strings.chipIcon
+        FRICTION_DETOX -> strings.chipDetox
+        WIDGETS -> strings.chipWidget
+        GESTURES -> strings.chipGest
+        VAULT -> strings.chipVault
+        BACKUP -> strings.chipSys
+    }
+
+    fun localizedHeader(strings: LauncherStrings): String? = when (this) {
+        DEFAULT_HOME -> null
+        THEME -> strings.sectionTheme
+        FONT -> strings.sectionFont
+        WALLPAPER -> strings.sectionWallpaper
+        KEYBOARD -> strings.sectionKeyboard
+        ICONS_DISPLAY -> strings.sectionIconsDisplay
+        FRICTION_DETOX -> strings.sectionFrictionDetox
+        WIDGETS -> strings.sectionWidgets
+        GESTURES -> strings.sectionGestures
+        VAULT -> strings.sectionVault
+        BACKUP -> strings.sectionBackup
+    }
 }
 
 @Composable
@@ -179,6 +210,12 @@ fun SettingsScreen(
     onCheckForUpdate: () -> Unit = {},
     onInstallUpdate: () -> Unit = {},
     onOpenUpdateReleasePage: () -> Unit = {},
+    onSelectAppLanguageMode: (AppLanguageMode) -> Unit = {},
+    onToggleKeyboardSuggestions: () -> Unit = {},
+    onClearKeyboardUserWords: () -> Unit = {},
+    onClearAllDailyLimits: () -> Unit = {},
+    onClearCrashLog: () -> Unit = {},
+    onCrashLogCopied: () -> Unit = {},
     onToggleLiteMode: () -> Unit = {},
     onSelectWallpaperStyle: (WallpaperStyle) -> Unit = {},
     onSelectHomeBackdropMode: (HomeBackdropMode) -> Unit = {},
@@ -241,6 +278,7 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalLauncherPalette.current
+    val strings = LocalAppStrings.current
     val settings = state.settings
     val listState = rememberLazyListState()
     val chipListState = rememberLazyListState()
@@ -309,14 +347,14 @@ fun SettingsScreen(
                 ) {
                     DotStatusIndicator(active = true, size = 8.dp)
                     Text(
-                        text = "SYS // CONFIG",
-                        style = MaterialTheme.typography.titleMedium,
+                        text = strings.settingsHeader,
+                        style = MaterialTheme.typography.titleMedium.forBilingualText(strings.settingsHeader),
                         color = palette.ink
                     )
                 }
 
                 MonoHardwareKey(
-                    label = "< HOME",
+                    label = strings.btnBackHome,
                     onClick = onClose,
                     compact = true,
                     hapticsEnabled = settings.hapticsEnabled
@@ -352,8 +390,8 @@ fun SettingsScreen(
                     Box(modifier = Modifier.weight(1f)) {
                         if (filterQuery.isEmpty()) {
                             Text(
-                                text = "FILTER SETTINGS (THEME, WALL, KEYB, VAULT...)",
-                                style = MaterialTheme.typography.labelMedium,
+                                text = strings.settingsFilterHint,
+                                style = MaterialTheme.typography.labelMedium.forBilingualText(strings.settingsFilterHint),
                                 color = palette.inkMuted,
                                 maxLines = 1
                             )
@@ -372,7 +410,7 @@ fun SettingsScreen(
                 }
                 if (filterQuery.isNotEmpty()) {
                     MonoHardwareKey(
-                        label = "CLR",
+                        label = strings.btnClear,
                         onClick = { filterQuery = "" },
                         compact = true,
                         hapticsEnabled = settings.hapticsEnabled
@@ -420,9 +458,10 @@ fun SettingsScreen(
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                             contentAlignment = Alignment.Center
                         ) {
+                            val chipTxt = sec.localizedChip(strings)
                             Text(
-                                text = sec.chipLabel,
-                                style = MaterialTheme.typography.labelSmall,
+                                text = chipTxt,
+                                style = MaterialTheme.typography.labelSmall.forBilingualText(chipTxt),
                                 color = if (selected) palette.background else palette.ink
                             )
                         }
@@ -441,14 +480,15 @@ fun SettingsScreen(
                 if (visibleSections.isEmpty()) {
                     item(key = "empty_filter") {
                         MonoCard {
+                            val noMatchTxt = "${strings.settingsNoMatchesPrefix} \"${filterQuery.uppercase()}\""
                             Text(
-                                text = "NO MATCHING SETTINGS FOR \"${filterQuery.uppercase()}\"",
-                                style = MaterialTheme.typography.titleSmall,
+                                text = noMatchTxt,
+                                style = MaterialTheme.typography.titleSmall.forBilingualText(noMatchTxt),
                                 color = palette.ink
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             MonoHardwareKey(
-                                label = "SHOW ALL SECTIONS",
+                                label = strings.settingsShowAll,
                                 onClick = { filterQuery = "" },
                                 compact = true,
                                 hapticsEnabled = settings.hapticsEnabled
@@ -458,12 +498,13 @@ fun SettingsScreen(
                 } else {
                     itemsIndexed(visibleSections, key = { _, s -> s.name }) { _, sec ->
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            sec.headerTitle?.let { SettingsSectionHeader(it) }
+                            sec.localizedHeader(strings)?.let { SettingsSectionHeader(it) }
                             when (sec) {
                                 SettingsSectionId.DEFAULT_HOME -> DefaultHomeSectionCard(
                                     state = state,
                                     onOpenHomeSettings = onOpenHomeSettings,
-                                    onReopenSetupWizard = onReopenSetupWizard
+                                    onReopenSetupWizard = onReopenSetupWizard,
+                                    onSelectAppLanguageMode = onSelectAppLanguageMode
                                 )
                                 SettingsSectionId.THEME -> ThemeStudioSectionCard(
                                     state = state,
@@ -496,6 +537,8 @@ fun SettingsScreen(
                                     onSelectHeight = onSelectKeyboardHeight,
                                     onUpdateFlags = onUpdateKeyboardFlags,
                                     onUpdateErgonomics = onUpdateKeyboardErgonomics,
+                                    onToggleSuggestions = onToggleKeyboardSuggestions,
+                                    onClearUserWords = onClearKeyboardUserWords,
                                     onOpenEnableKeyboardSettings = onOpenEnableKeyboardSettings,
                                     onOpenKeyboardPicker = onOpenKeyboardPicker
                                 )
@@ -531,7 +574,8 @@ fun SettingsScreen(
                                     onCycleNightTheme = onCycleNightTheme,
                                     onToggleIntentBudget = {
                                         onToggleSetting(null, null, null, null, null, null, null, null, null, null, !settings.intentBudgetEnabled)
-                                    }
+                                    },
+                                    onClearAllDailyLimits = onClearAllDailyLimits
                                 )
                                 SettingsSectionId.WIDGETS -> WidgetBaySectionCard(
                                     state = state,
@@ -576,7 +620,9 @@ fun SettingsScreen(
                                     onInstallUpdate = onInstallUpdate,
                                     onOpenReleaseNotes = onOpenUpdateReleasePage,
                                     onExportBackup = onExportBackup,
-                                    onImportBackup = onImportBackup
+                                    onImportBackup = onImportBackup,
+                                    onClearCrashLog = onClearCrashLog,
+                                    onCrashLogCopied = onCrashLogCopied
                                 )
                             }
                         }

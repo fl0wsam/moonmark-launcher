@@ -1,0 +1,29 @@
+# Moonmark Launcher ART Baseline Profile
+# Pre-compiles cold-start, Home Screen, App Drawer, Icon Pipeline, and IME hot paths on install.
+
+HSPLdev/moonmark/launcher/MoonmarkApplication;->onCreate()V
+HSPLdev/moonmark/launcher/MainActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLdev/moonmark/launcher/MainActivity;->onNewIntent(Landroid/content/Intent;)V
+HSPLdev/moonmark/launcher/MainActivityKt;->**(**)**
+HSPLdev/moonmark/launcher/ui/LauncherViewModel;-><init>(Landroid/app/Application;)V
+HSPLdev/moonmark/launcher/ui/LauncherViewModel;->**(**)**
+HSPLdev/moonmark/launcher/ui/home/HomeScreenKt;->**(**)**
+HSPLdev/moonmark/launcher/ui/home/LunarDialClockKt;->**(**)**
+HSPLdev/moonmark/launcher/ui/drawer/AppDrawerScreenKt;->**(**)**
+HSPLdev/moonmark/launcher/ui/components/RetroPrimitivesKt;->**(**)**
+HSPLdev/moonmark/launcher/ui/widgets/SwipeableWidgetBayKt;->**(**)**
+HSPLdev/moonmark/launcher/data/SettingsRepository;->**(**)**
+HSPLdev/moonmark/launcher/data/AppRepository;->**(**)**
+HSPLdev/moonmark/launcher/domain/HomeAppsOrderLogic;->**(**)**
+HSPLdev/moonmark/launcher/domain/AppFilterLogic;->**(**)**
+HSPLdev/moonmark/launcher/domain/SpotlightSearchEngine;->**(**)**
+HSPLdev/moonmark/launcher/domain/FrictionGateLogic;->**(**)**
+HSPLdev/moonmark/launcher/domain/PersianCalendarLogic;->**(**)**
+HSPLdev/moonmark/launcher/icon/AppIconCache;->**(**)**
+HSPLdev/moonmark/launcher/icon/PixelIconProcessor;->**(**)**
+HSPLdev/moonmark/launcher/theme/LauncherThemeKt;->**(**)**
+HSPLdev/moonmark/launcher/theme/LauncherStringsKt;->**(**)**
+HSPLdev/moonmark/launcher/keyboard/MoonmarkInputMethodService;->**(**)**
+HSPLdev/moonmark/launcher/keyboard/MoonmarkKeyboardView;->**(**)**
+HSPLdev/moonmark/launcher/keyboard/KeyboardSuggestionEngine;->**(**)**
+HSPLdev/moonmark/launcher/wallpaper/MoonmarkWallpaperService;->**(**)**

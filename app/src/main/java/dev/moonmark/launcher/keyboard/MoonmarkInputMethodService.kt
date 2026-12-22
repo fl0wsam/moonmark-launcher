@@ -384,6 +384,7 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
         if (!manualShiftActive && runtimeState.page == KeyboardPage.ALPHA && runtimeState.shiftState != ShiftState.CAPS_LOCK) {
             updateAutoCapState()
         }
+        refreshWordSuggestions()
     }
 
     override fun onTrimMemory(level: Int) {
@@ -478,6 +479,73 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
         keyboardView?.applyRuntimeState(runtimeState, cachedClipAvailable)
     }
 
+    private fun refreshWordSuggestions() {
+        if (!latestSettings.keyboardSuggestionsEnabled ||
+            isPasswordEditor ||
+            !runtimeState.fieldSupportsAutoCap ||
+            runtimeState.page != KeyboardPage.ALPHA
+        ) {
+            if (runtimeState.suggestions.isNotEmpty()) {
+                runtimeState = runtimeState.copy(suggestions = emptyList())
+                refreshKeyState()
+            }
+            return
+        }
+        val before = currentInputConnection?.getTextBeforeCursor(40, 0)?.toString().orEmpty()
+        val prefix = KeyboardSuggestionEngine.extractCurrentWord(before, runtimeState.language)
+        val next = if (prefix.isEmpty()) {
+            emptyList()
+        } else {
+            KeyboardSuggestionEngine.suggest(
+                rawPrefix = prefix,
+                language = runtimeState.language,
+                userWords = latestSettings.keyboardUserWords,
+                limit = 3
+            )
+        }
+        if (next != runtimeState.suggestions) {
+            runtimeState = runtimeState.copy(suggestions = next)
+            refreshKeyState()
+        }
+    }
+
+    private fun learnWordBeforeDelimiter(textBeforeCursor: String) {
+        if (!latestSettings.keyboardSuggestionsEnabled || isPasswordEditor || !runtimeState.fieldSupportsAutoCap) return
+        val word = KeyboardSuggestionEngine.extractCurrentWord(textBeforeCursor, runtimeState.language)
+        if (word.length in 2..32) {
+            scope.launch { settingsRepo.recordKeyboardLearnedWord(word) }
+        }
+    }
+
+    override fun onSuggestionSelected(word: String) {
+        val ic = currentInputConnection ?: return
+        val before = ic.getTextBeforeCursor(40, 0)?.toString().orEmpty()
+        val current = KeyboardSuggestionEngine.extractCurrentWord(before, runtimeState.language)
+        ic.beginBatchEdit()
+        try {
+            if (current.isNotEmpty()) {
+                ic.deleteSurroundingText(current.length, 0)
+            }
+            ic.commitText("$word ", 1)
+        } finally {
+            ic.endBatchEdit()
+        }
+        if (!isPasswordEditor && latestSettings.keyboardSuggestionsEnabled) {
+            scope.launch { settingsRepo.recordKeyboardLearnedWord(word) }
+        }
+        manualShiftActive = false
+        runtimeState = runtimeState.copy(suggestions = emptyList(), lastSpaceTapMs = SystemClock.uptimeMillis())
+        updateAutoCapState()
+        refreshKeyState()
+    }
+
+    override fun onDismissSuggestions() {
+        if (runtimeState.suggestions.isNotEmpty()) {
+            runtimeState = runtimeState.copy(suggestions = emptyList())
+            refreshKeyState()
+        }
+    }
+
     private fun refreshKeyboardAppearance() {
         val now = LocalTime.now()
         val policy = FocusScheduleLogic.resolveEffectivePolicy(
@@ -563,6 +631,7 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
             runtimeState = runtimeState.copy(shiftState = nextShift, lastShiftTapMs = 0L)
             refreshKeyState()
         }
+        refreshWordSuggestions()
     }
 
     override fun onActionTriggered(action: KeyAction) {
@@ -583,7 +652,8 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
 
             KeyAction.SPACE -> {
                 if (ic != null) {
-                    val before = ic.getTextBeforeCursor(24, 0)?.toString().orEmpty()
+                    val before = ic.getTextBeforeCursor(40, 0)?.toString().orEmpty()
+                    learnWordBeforeDelimiter(before)
                     if (runtimeState.fieldSupportsAutoCap &&
                         KeyboardTextLogic.shouldConvertDoubleSpaceToPeriod(
                             textBeforeCursor = before,
@@ -599,20 +669,24 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
                         } finally {
                             ic.endBatchEdit()
                         }
-                        runtimeState = runtimeState.copy(lastSpaceTapMs = 0L)
+                        runtimeState = runtimeState.copy(lastSpaceTapMs = 0L, suggestions = emptyList())
                         manualShiftActive = false
                         updateAutoCapState()
+                        refreshKeyState()
                     } else {
                         ic.commitText(" ", 1)
-                        runtimeState = runtimeState.copy(lastSpaceTapMs = nowMs)
+                        runtimeState = runtimeState.copy(lastSpaceTapMs = nowMs, suggestions = emptyList())
                         manualShiftActive = false
                         updateAutoCapState()
+                        refreshKeyState()
                     }
                 }
             }
 
             KeyAction.ENTER -> {
                 if (ic != null) {
+                    val before = ic.getTextBeforeCursor(40, 0)?.toString().orEmpty()
+                    learnWordBeforeDelimiter(before)
                     val handled = !currentNoEnterAction &&
                         currentImeAction != EditorInfo.IME_ACTION_NONE &&
                         currentImeAction != EditorInfo.IME_ACTION_UNSPECIFIED &&
@@ -621,6 +695,7 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
                         ic.commitText("\n", 1)
                         updateAutoCapState()
                     }
+                    onDismissSuggestions()
                 }
             }
 
@@ -767,6 +842,7 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
         }
         manualShiftActive = false
         updateAutoCapState()
+        refreshWordSuggestions()
     }
 
     override fun onBackspaceDeleteWord() {
@@ -776,6 +852,7 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
             ic.commitText("", 1)
             manualShiftActive = false
             updateAutoCapState()
+            refreshWordSuggestions()
             return
         }
         val before = ic.getTextBeforeCursor(64, 0)?.toString().orEmpty()
@@ -784,6 +861,7 @@ class MoonmarkInputMethodService : InputMethodService(), KeyboardViewListener {
             ic.deleteSurroundingText(len, 0)
             manualShiftActive = false
             updateAutoCapState()
+            refreshWordSuggestions()
         }
     }
 

@@ -11,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -18,9 +19,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.moonmark.launcher.R
+import dev.moonmark.launcher.model.AppLanguageMode
 import dev.moonmark.launcher.model.DisplayContrastPreset
 import androidx.compose.ui.graphics.lerp
 
@@ -475,6 +478,7 @@ fun MoonmarkTheme(
     displayFont: PixelFontChoice = PixelFontChoice.DOTO,
     bodyFont: PixelFontChoice = PixelFontChoice.DEPARTURE_MONO,
     contrast: DisplayContrastPreset = DisplayContrastPreset.STANDARD,
+    languageMode: AppLanguageMode = AppLanguageMode.SYSTEM,
     content: @Composable () -> Unit
 ) {
     val palette = remember(themeId, contrast) { paletteFor(themeId, contrast) }
@@ -489,7 +493,12 @@ fun MoonmarkTheme(
     val localeLang = LocalConfiguration.current.locales.let {
         if (!it.isEmpty) it[0].language.lowercase() else "en"
     }
-    val disableCursiveBreakingSpacing = localeLang == "fa" || localeLang == "ar"
+    val isPersian = remember(languageMode, localeLang) {
+        resolveIsPersian(languageMode, localeLang)
+    }
+    val appStrings = remember(isPersian) { stringsFor(isPersian) }
+    val layoutDirection = if (isPersian) LayoutDirection.Rtl else LayoutDirection.Ltr
+    val disableCursiveBreakingSpacing = isPersian || localeLang == "fa" || localeLang == "ar"
     val typography = remember(displayFont, bodyFont, disableCursiveBreakingSpacing) {
         buildLauncherTypography(displayFont, bodyFont, disableCursiveBreakingSpacing)
     }
@@ -523,7 +532,9 @@ fun MoonmarkTheme(
 
     CompositionLocalProvider(
         LocalLauncherPalette provides palette,
-        LocalLauncherFonts provides fonts
+        LocalLauncherFonts provides fonts,
+        LocalAppStrings provides appStrings,
+        LocalLayoutDirection provides layoutDirection
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

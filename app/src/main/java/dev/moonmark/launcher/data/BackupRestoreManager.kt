@@ -2,6 +2,8 @@ package dev.moonmark.launcher.data
 
 import dev.moonmark.launcher.model.AiQuotaCodec
 import dev.moonmark.launcher.model.AppAliasCodec
+import dev.moonmark.launcher.model.AppIntMapCodec
+import dev.moonmark.launcher.model.AppLanguageMode
 import dev.moonmark.launcher.model.BottomDockMode
 import dev.moonmark.launcher.model.CalendarDisplayMode
 import dev.moonmark.launcher.model.ChecklistCodec
@@ -53,7 +55,10 @@ object LauncherBackupCodec {
             "homeLayoutMode" to quote(settings.homeLayoutMode.name),
             "homeAppsSortMode" to quote(settings.homeAppsSortMode.name),
             "pinnedComponents" to quote(settings.pinnedComponents.joinToString("\n")),
+            "anchoredHomeKeys" to quote(settings.anchoredHomeKeys.take(4).joinToString("\n")),
             "guardedComponents" to quote(settings.guardedComponents.sorted().joinToString("\n")),
+            "appDailyLimitsMinutes" to quote(AppIntMapCodec.encode(settings.appDailyLimitsMinutes, maxEntries = 100)),
+            "mutedDigestPackages" to quote(settings.mutedDigestPackages.sorted().joinToString("\n")),
             "hiddenComponents" to quote(settings.hiddenComponents.sorted().joinToString("\n")),
             "folders" to quote(HomeFolderCodec.encode(settings.folders)),
             "appAliases" to quote(AppAliasCodec.encode(settings.appAliases)),
@@ -119,6 +124,8 @@ object LauncherBackupCodec {
             "keyboardCompactPersianRow" to settings.keyboardCompactPersianRow.toString(),
             "keyboardHapticStrength" to quote(settings.keyboardHapticStrength.name),
             "keyboardLongPressDelayMs" to settings.keyboardLongPressDelayMs.toString(),
+            "keyboardSuggestionsEnabled" to settings.keyboardSuggestionsEnabled.toString(),
+            "appLanguageMode" to quote(settings.appLanguageMode.name),
             "calendarDisplayMode" to quote(settings.calendarDisplayMode.name),
             "systemThemeSyncEnabled" to settings.systemThemeSyncEnabled.toString(),
             "systemDayThemeId" to quote(settings.systemDayThemeId.name),
@@ -181,6 +188,20 @@ object LauncherBackupCodec {
                     .split("\n").map { it.trimEnd('\r') }.filter { it.isNotBlank() }.take(MAX_COMPONENTS)
             } else base.pinnedComponents
 
+            val anchored = if (fields["anchoredHomeKeys"] is String) {
+                (fields["anchoredHomeKeys"] as String)
+                    .split("\n").map { it.trimEnd('\r') }.filter { it.isNotBlank() }.distinct().take(4)
+            } else base.anchoredHomeKeys
+
+            val dailyLimits = if (fields["appDailyLimitsMinutes"] is String) {
+                AppIntMapCodec.decode(fields["appDailyLimitsMinutes"] as String, maxEntries = 100)
+            } else base.appDailyLimitsMinutes
+
+            val mutedDigest = if (fields["mutedDigestPackages"] is String) {
+                (fields["mutedDigestPackages"] as String)
+                    .split("\n").map { it.trimEnd('\r') }.filter { it.isNotBlank() }.take(MAX_COMPONENTS).toSet()
+            } else base.mutedDigestPackages
+
             val guarded = if (fields["guardedComponents"] is String) {
                 (fields["guardedComponents"] as String)
                     .split("\n").map { it.trimEnd('\r') }.filter { it.isNotBlank() }.take(MAX_COMPONENTS).toSet()
@@ -237,7 +258,10 @@ object LauncherBackupCodec {
                 homeLayoutMode = enumOrDefault(fields["homeLayoutMode"] as? String, base.homeLayoutMode),
                 homeAppsSortMode = enumOrDefault(fields["homeAppsSortMode"] as? String, base.homeAppsSortMode),
                 pinnedComponents = pinned,
+                anchoredHomeKeys = anchored,
                 guardedComponents = guarded,
+                appDailyLimitsMinutes = dailyLimits,
+                mutedDigestPackages = mutedDigest,
                 hiddenComponents = hidden,
                 folders = folders,
                 appAliases = appAliases,
@@ -303,6 +327,8 @@ object LauncherBackupCodec {
                 keyboardCompactPersianRow = bool("keyboardCompactPersianRow", base.keyboardCompactPersianRow),
                 keyboardHapticStrength = enumOrDefault(fields["keyboardHapticStrength"] as? String, base.keyboardHapticStrength),
                 keyboardLongPressDelayMs = int("keyboardLongPressDelayMs", base.keyboardLongPressDelayMs).coerceIn(200, 600),
+                keyboardSuggestionsEnabled = bool("keyboardSuggestionsEnabled", base.keyboardSuggestionsEnabled),
+                appLanguageMode = enumOrDefault(fields["appLanguageMode"] as? String, base.appLanguageMode),
                 calendarDisplayMode = enumOrDefault(fields["calendarDisplayMode"] as? String, base.calendarDisplayMode),
                 systemThemeSyncEnabled = bool("systemThemeSyncEnabled", base.systemThemeSyncEnabled),
                 systemDayThemeId = enumOrDefault(fields["systemDayThemeId"] as? String, base.systemDayThemeId),

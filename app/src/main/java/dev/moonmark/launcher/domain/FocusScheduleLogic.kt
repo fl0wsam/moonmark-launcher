@@ -1,6 +1,7 @@
 package dev.moonmark.launcher.domain
 
 import androidx.compose.runtime.Immutable
+import dev.moonmark.launcher.model.DetoxDayRecord
 import dev.moonmark.launcher.model.FrictionMode
 import dev.moonmark.launcher.model.LauncherSettings
 import dev.moonmark.launcher.theme.LauncherThemeId
@@ -147,5 +148,37 @@ object DetoxStatsLogic {
         val total = resisted + unlocks
         if (total <= 0) return 0
         return ((resisted * 100f) / total.toFloat()).toInt().coerceIn(0, 100)
+    }
+
+    fun upsertDayHistory(
+        history: Map<String, DetoxDayRecord>,
+        today: LocalDate,
+        resistedDelta: Int = 0,
+        unlocksDelta: Int = 0,
+        screenMinutesOverride: Long? = null
+    ): Map<String, DetoxDayRecord> {
+        val iso = today.toString()
+        val prev = history[iso] ?: DetoxDayRecord(dateIso = iso)
+        val updated = prev.copy(
+            resisted = (prev.resisted + resistedDelta).coerceAtLeast(0),
+            unlocks = (prev.unlocks + unlocksDelta).coerceAtLeast(0),
+            screenMinutes = screenMinutesOverride?.coerceAtLeast(0L) ?: prev.screenMinutes
+        )
+        val merged = LinkedHashMap(history)
+        merged[iso] = updated
+        return merged.entries
+            .sortedBy { it.key }
+            .takeLast(14)
+            .associate { it.key to it.value }
+    }
+
+    fun lastSevenDays(
+        history: Map<String, DetoxDayRecord>,
+        today: LocalDate = LocalDate.now()
+    ): List<DetoxDayRecord> {
+        return (6 downTo 0).map { offset ->
+            val iso = today.minusDays(offset.toLong()).toString()
+            history[iso] ?: DetoxDayRecord(dateIso = iso)
+        }
     }
 }

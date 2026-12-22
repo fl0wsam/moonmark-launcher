@@ -20,11 +20,15 @@ import dev.moonmark.launcher.model.AiProviderId
 import dev.moonmark.launcher.model.AiQuotaCodec
 import dev.moonmark.launcher.model.AiServiceConfig
 import dev.moonmark.launcher.model.AppAliasCodec
+import dev.moonmark.launcher.model.AppIntMapCodec
+import dev.moonmark.launcher.model.AppLanguageMode
 import dev.moonmark.launcher.model.AppLastUsedCodec
 import dev.moonmark.launcher.model.BottomDockMode
 import dev.moonmark.launcher.model.CalendarDisplayMode
 import dev.moonmark.launcher.model.ChecklistCodec
 import dev.moonmark.launcher.model.ChecklistItem
+import dev.moonmark.launcher.model.DetoxDayRecord
+import dev.moonmark.launcher.model.DetoxHistoryCodec
 import dev.moonmark.launcher.model.DisplayContrastPreset
 import dev.moonmark.launcher.model.DotGridDensity
 import dev.moonmark.launcher.model.EssentialsOrderLogic
@@ -226,7 +230,15 @@ class SettingsRepository internal constructor(
         val LUNAR_DIAL_FACE = stringPreferencesKey("lunar_dial_face")
         val LUNAR_DIAL_COMPLICATION = stringPreferencesKey("lunar_dial_complication")
         val HOME_APPS_SORT_MODE = stringPreferencesKey("home_apps_sort_mode")
+        val ANCHORED_HOME_ORDERED = stringPreferencesKey("anchored_home_ordered")
         val APP_LAST_USED_RAW = stringPreferencesKey("app_last_used_raw")
+        val APP_LAUNCH_COUNTS_RAW = stringPreferencesKey("app_launch_counts_raw")
+        val APP_DAILY_LIMITS_RAW = stringPreferencesKey("app_daily_limits_raw")
+        val DETOX_HISTORY_RAW = stringPreferencesKey("detox_history_raw")
+        val MUTED_DIGEST_SET = stringSetPreferencesKey("muted_digest_set")
+        val APP_LANGUAGE_MODE = stringPreferencesKey("app_language_mode")
+        val KB_SUGGESTIONS_ENABLED = booleanPreferencesKey("kb_suggestions_enabled")
+        val KB_USER_WORDS_RAW = stringPreferencesKey("kb_user_words_raw")
         val AUTO_UPDATE_ENABLED = booleanPreferencesKey("auto_update_enabled")
         val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
         val SKIPPED_UPDATE_TAG = stringPreferencesKey("skipped_update_tag")
@@ -252,8 +264,10 @@ class SettingsRepository internal constructor(
             RESISTED_TODAY,
             UNLOCKS_TODAY,
             TOTAL_RESISTED,
+            DETOX_HISTORY_RAW,
             RECENT_APPS_RAW,
             APP_LAST_USED_RAW,
+            APP_LAUNCH_COUNTS_RAW,
             LAST_UPDATE_CHECK_MS,
             SKIPPED_UPDATE_TAG,
             PENDING_UPDATE_INSTALL
@@ -271,7 +285,9 @@ class SettingsRepository internal constructor(
             KB_COMPACT_PERSIAN_ROW,
             KB_HAPTIC_STRENGTH,
             KB_LONG_PRESS_DELAY_MS,
-            KB_RECENT_EMOJIS
+            KB_RECENT_EMOJIS,
+            KB_SUGGESTIONS_ENABLED,
+            KB_USER_WORDS_RAW
         )
 
         val IME_MIRROR_KEYS: Set<Preferences.Key<*>> = setOf(
@@ -434,7 +450,9 @@ class SettingsRepository internal constructor(
                     keyboardCompactPersianRow = ime[Keys.KB_COMPACT_PERSIAN_ROW] ?: false,
                     keyboardHapticStrength = enumOrDefault(ime[Keys.KB_HAPTIC_STRENGTH], defaultStrength),
                     keyboardLongPressDelayMs = (ime[Keys.KB_LONG_PRESS_DELAY_MS] ?: 360).coerceIn(200, 600),
-                    keyboardRecentEmojis = parseRecentEmojis(ime[Keys.KB_RECENT_EMOJIS])
+                    keyboardRecentEmojis = parseRecentEmojis(ime[Keys.KB_RECENT_EMOJIS]),
+                    keyboardSuggestionsEnabled = ime[Keys.KB_SUGGESTIONS_ENABLED] ?: true,
+                    keyboardUserWords = AppIntMapCodec.decode(ime[Keys.KB_USER_WORDS_RAW].orEmpty(), maxEntries = 250)
                 )
             }.distinctUntilChanged()
         )
@@ -450,6 +468,12 @@ class SettingsRepository internal constructor(
             emptyList()
         } else {
             pinnedRaw.split("\n").filter { it.isNotBlank() }
+        }
+        val anchoredRaw = cfg[Keys.ANCHORED_HOME_ORDERED].orEmpty()
+        val anchored = if (anchoredRaw.isBlank()) {
+            emptyList()
+        } else {
+            anchoredRaw.split("\n").filter { it.isNotBlank() }.distinct().take(4)
         }
         val checklist = readChecklist(cfg)
         val habits = readHabits(cfg)
@@ -483,7 +507,10 @@ class SettingsRepository internal constructor(
             homeLayoutMode = enumOrDefault(cfg[Keys.HOME_LAYOUT], HomeLayoutMode.ESSENTIALS_GRID),
             homeAppsSortMode = enumOrDefault(cfg[Keys.HOME_APPS_SORT_MODE], HomeAppsSortMode.RECENT_USAGE),
             pinnedComponents = pinned,
+            anchoredHomeKeys = anchored,
             guardedComponents = cfg[Keys.GUARDED_SET].orEmpty(),
+            appDailyLimitsMinutes = AppIntMapCodec.decode(cfg[Keys.APP_DAILY_LIMITS_RAW].orEmpty(), maxEntries = 100),
+            mutedDigestPackages = cfg[Keys.MUTED_DIGEST_SET].orEmpty(),
             hiddenComponents = cfg[Keys.HIDDEN_SET].orEmpty(),
             vaultedComponents = cfg[Keys.VAULTED_SET].orEmpty(),
             vaultPinHash = cfg[Keys.VAULT_PIN].orEmpty(),
@@ -509,6 +536,7 @@ class SettingsRepository internal constructor(
                 LocalDate.now()
             ),
             totalImpulsesResisted = rt[Keys.TOTAL_RESISTED] ?: 0,
+            detoxHistory7d = DetoxHistoryCodec.decode(rt[Keys.DETOX_HISTORY_RAW].orEmpty()),
             workProfileEnabled = cfg[Keys.WORK_PROFILE_ENABLED] ?: false,
             workStartMinute = cfg[Keys.WORK_START_MIN] ?: (9 * 60),
             workEndMinute = cfg[Keys.WORK_END_MIN] ?: (17 * 60),
@@ -579,6 +607,9 @@ class SettingsRepository internal constructor(
             keyboardHapticStrength = enumOrDefault(ime[Keys.KB_HAPTIC_STRENGTH], defaultStrength),
             keyboardLongPressDelayMs = (ime[Keys.KB_LONG_PRESS_DELAY_MS] ?: 360).coerceIn(200, 600),
             keyboardRecentEmojis = parseRecentEmojis(ime[Keys.KB_RECENT_EMOJIS]),
+            keyboardSuggestionsEnabled = ime[Keys.KB_SUGGESTIONS_ENABLED] ?: true,
+            keyboardUserWords = AppIntMapCodec.decode(ime[Keys.KB_USER_WORDS_RAW].orEmpty(), maxEntries = 250),
+            appLanguageMode = enumOrDefault(cfg[Keys.APP_LANGUAGE_MODE], AppLanguageMode.SYSTEM),
             calendarDisplayMode = enumOrDefault(cfg[Keys.CALENDAR_DISPLAY_MODE], CalendarDisplayMode.GREGORIAN),
             systemThemeSyncEnabled = cfg[Keys.SYSTEM_THEME_SYNC] ?: false,
             systemDayThemeId = enumOrDefault(cfg[Keys.SYSTEM_DAY_THEME], LauncherThemeId.PAPER_EINK),
@@ -592,6 +623,7 @@ class SettingsRepository internal constructor(
             pinnedShortcuts = PinnedShortcutCodec.decode(cfg[Keys.PINNED_SHORTCUTS_RAW].orEmpty()),
             recentAppKeys = recentApps,
             appLastUsedMs = AppLastUsedCodec.decode(rt[Keys.APP_LAST_USED_RAW].orEmpty()),
+            appLaunchCounts = AppIntMapCodec.decode(rt[Keys.APP_LAUNCH_COUNTS_RAW].orEmpty(), maxEntries = 200),
             hasCompletedSetupWizard = cfg[Keys.SETUP_WIZARD_DONE] ?: hasSeeded,
             homeClockStyle = enumOrDefault(cfg[Keys.HOME_CLOCK_STYLE], HomeClockStyle.DIGITAL_MATRIX),
             lunarDialFaceMode = enumOrDefault(cfg[Keys.LUNAR_DIAL_FACE], LunarDialFaceMode.INSTRUMENT),
@@ -842,6 +874,11 @@ class SettingsRepository internal constructor(
 
             if (componentKey in list) {
                 list.remove(componentKey)
+                val anchored = prefs[Keys.ANCHORED_HOME_ORDERED]
+                    .orEmpty()
+                    .split("\n")
+                    .filter { it.isNotBlank() && it != componentKey }
+                prefs[Keys.ANCHORED_HOME_ORDERED] = anchored.joinToString("\n")
             } else if (list.size < maxCap) {
                 list.add(componentKey)
             }
@@ -953,6 +990,11 @@ class SettingsRepository internal constructor(
                     .split("\n")
                     .filter { it.isNotBlank() && it != componentKey }
                 prefs[Keys.PINNED_ORDERED] = pinned.joinToString("\n")
+                val anchored = prefs[Keys.ANCHORED_HOME_ORDERED]
+                    .orEmpty()
+                    .split("\n")
+                    .filter { it.isNotBlank() && it != componentKey }
+                prefs[Keys.ANCHORED_HOME_ORDERED] = anchored.joinToString("\n")
                 val cleanedFolders = HomeFolderCodec.decode(prefs[Keys.FOLDERS_RAW].orEmpty())
                     .map { f -> f.copy(componentKeys = f.componentKeys.filterNot { it == componentKey }) }
                 prefs[Keys.FOLDERS_RAW] = HomeFolderCodec.encode(cleanedFolders)
@@ -975,6 +1017,10 @@ class SettingsRepository internal constructor(
                     .toMutableMap()
                 cleanedLastUsed.remove(componentKey)
                 prefs[Keys.APP_LAST_USED_RAW] = AppLastUsedCodec.encode(cleanedLastUsed)
+                val cleanedCounts = AppIntMapCodec.decode(prefs[Keys.APP_LAUNCH_COUNTS_RAW].orEmpty(), maxEntries = 200)
+                    .toMutableMap()
+                cleanedCounts.remove(componentKey)
+                prefs[Keys.APP_LAUNCH_COUNTS_RAW] = AppIntMapCodec.encode(cleanedCounts, maxEntries = 200)
             }
         }
     }
@@ -1013,6 +1059,10 @@ class SettingsRepository internal constructor(
             prefs[Keys.RESISTED_TODAY] = update.resistedToday
             prefs[Keys.UNLOCKS_TODAY] = update.unlocksToday
             prefs[Keys.TOTAL_RESISTED] = update.totalResisted
+            val hist = DetoxHistoryCodec.decode(prefs[Keys.DETOX_HISTORY_RAW].orEmpty())
+            prefs[Keys.DETOX_HISTORY_RAW] = DetoxHistoryCodec.encode(
+                DetoxStatsLogic.upsertDayHistory(hist, today, resistedDelta = 1)
+            )
         }
     }
 
@@ -1030,6 +1080,23 @@ class SettingsRepository internal constructor(
             prefs[Keys.RESISTED_TODAY] = update.resistedToday
             prefs[Keys.UNLOCKS_TODAY] = update.unlocksToday
             prefs[Keys.TOTAL_RESISTED] = update.totalResisted
+            val hist = DetoxHistoryCodec.decode(prefs[Keys.DETOX_HISTORY_RAW].orEmpty())
+            prefs[Keys.DETOX_HISTORY_RAW] = DetoxHistoryCodec.encode(
+                DetoxStatsLogic.upsertDayHistory(hist, today, unlocksDelta = 1)
+            )
+        }
+    }
+
+    suspend fun recordTodayScreenMinutes(minutes: Long, today: LocalDate = LocalDate.now()) {
+        if (minutes < 0L) return
+        ensureMigrated()
+        runtimeStore.edit { prefs ->
+            val hist = DetoxHistoryCodec.decode(prefs[Keys.DETOX_HISTORY_RAW].orEmpty())
+            val prev = hist[today.toString()]?.screenMinutes ?: -1L
+            if (prev == minutes) return@edit
+            prefs[Keys.DETOX_HISTORY_RAW] = DetoxHistoryCodec.encode(
+                DetoxStatsLogic.upsertDayHistory(hist, today, screenMinutesOverride = minutes)
+            )
         }
     }
 
@@ -1123,7 +1190,10 @@ class SettingsRepository internal constructor(
             prefs[Keys.HOME_LAYOUT] = restored.homeLayoutMode.name
             prefs[Keys.HOME_APPS_SORT_MODE] = restored.homeAppsSortMode.name
             prefs[Keys.PINNED_ORDERED] = restored.pinnedComponents.joinToString("\n")
+            prefs[Keys.ANCHORED_HOME_ORDERED] = restored.anchoredHomeKeys.take(4).joinToString("\n")
             prefs[Keys.GUARDED_SET] = restored.guardedComponents
+            prefs[Keys.APP_DAILY_LIMITS_RAW] = AppIntMapCodec.encode(restored.appDailyLimitsMinutes, maxEntries = 100)
+            prefs[Keys.MUTED_DIGEST_SET] = restored.mutedDigestPackages
             prefs[Keys.HIDDEN_SET] = restored.hiddenComponents
             prefs[Keys.FOLDERS_RAW] = HomeFolderCodec.encode(restored.folders)
             prefs[Keys.APP_ALIASES_RAW] = AppAliasCodec.encode(restored.appAliases)
@@ -1181,6 +1251,7 @@ class SettingsRepository internal constructor(
             prefs[Keys.WALLPAPER_AUTO_SYNC_STATIC] = restored.wallpaperAutoSyncStatic
             prefs[Keys.HOME_WALLPAPER_DIM_PERCENT] = restored.homeWallpaperDimPercent.coerceIn(0, 60)
             prefs[Keys.CALENDAR_DISPLAY_MODE] = restored.calendarDisplayMode.name
+            prefs[Keys.APP_LANGUAGE_MODE] = restored.appLanguageMode.name
             prefs[Keys.SYSTEM_THEME_SYNC] = restored.systemThemeSyncEnabled
             prefs[Keys.SYSTEM_DAY_THEME] = restored.systemDayThemeId.name
             prefs[Keys.SYSTEM_NIGHT_THEME] = restored.systemNightThemeId.name
@@ -1224,6 +1295,7 @@ class SettingsRepository internal constructor(
             prefs[Keys.KB_COMPACT_PERSIAN_ROW] = restored.keyboardCompactPersianRow
             prefs[Keys.KB_HAPTIC_STRENGTH] = restored.keyboardHapticStrength.name
             prefs[Keys.KB_LONG_PRESS_DELAY_MS] = restored.keyboardLongPressDelayMs.coerceIn(200, 600)
+            prefs[Keys.KB_SUGGESTIONS_ENABLED] = restored.keyboardSuggestionsEnabled
         }
         runtimeStore.edit { prefs ->
             prefs[Keys.WEATHER_CACHED_TS] = 0L
@@ -1253,6 +1325,11 @@ class SettingsRepository internal constructor(
                     .split("\n")
                     .filter { it.isNotBlank() && it != componentKey }
                 prefs[Keys.PINNED_ORDERED] = pinned.joinToString("\n")
+                val anchored = prefs[Keys.ANCHORED_HOME_ORDERED]
+                    .orEmpty()
+                    .split("\n")
+                    .filter { it.isNotBlank() && it != componentKey }
+                prefs[Keys.ANCHORED_HOME_ORDERED] = anchored.joinToString("\n")
                 val cleanedFolders = HomeFolderCodec.decode(prefs[Keys.FOLDERS_RAW].orEmpty())
                     .map { f -> f.copy(componentKeys = f.componentKeys.filterNot { it == componentKey }) }
                 prefs[Keys.FOLDERS_RAW] = HomeFolderCodec.encode(cleanedFolders)
@@ -1647,7 +1724,97 @@ class SettingsRepository internal constructor(
             val safeTs = timestampMs.coerceAtLeast((lastUsed[componentKey] ?: 0L) + 1L)
             lastUsed[componentKey] = safeTs
             prefs[Keys.APP_LAST_USED_RAW] = AppLastUsedCodec.encode(lastUsed)
+
+            val counts = AppIntMapCodec.decode(prefs[Keys.APP_LAUNCH_COUNTS_RAW].orEmpty(), maxEntries = 200)
+                .toMutableMap()
+            counts[componentKey] = ((counts[componentKey] ?: 0) + 1).coerceAtMost(99_999)
+            prefs[Keys.APP_LAUNCH_COUNTS_RAW] = AppIntMapCodec.encode(counts, maxEntries = 200)
         }
+    }
+
+    suspend fun toggleAnchoredHomeApp(componentKey: String): Boolean {
+        if (componentKey.isBlank()) return false
+        ensureMigrated()
+        var nowAnchored = false
+        configStore.edit { prefs ->
+            val current = prefs[Keys.ANCHORED_HOME_ORDERED].orEmpty()
+                .split("\n").filter { it.isNotBlank() }.distinct().toMutableList()
+            if (componentKey in current) {
+                current.remove(componentKey)
+                nowAnchored = false
+            } else {
+                if (current.size >= 4) return@edit
+                current.add(componentKey)
+                nowAnchored = true
+                // Also ensure it is pinned if not already
+                val pinned = prefs[Keys.PINNED_ORDERED].orEmpty()
+                    .split("\n").filter { it.isNotBlank() }.toMutableList()
+                if (componentKey !in pinned) {
+                    pinned.add(0, componentKey)
+                    prefs[Keys.PINNED_ORDERED] = pinned.joinToString("\n")
+                }
+            }
+            prefs[Keys.ANCHORED_HOME_ORDERED] = current.joinToString("\n")
+        }
+        return nowAnchored
+    }
+
+    suspend fun setAppDailyLimitMinutes(componentKey: String, minutes: Int) {
+        if (componentKey.isBlank()) return
+        ensureMigrated()
+        configStore.edit { prefs ->
+            val current = AppIntMapCodec.decode(prefs[Keys.APP_DAILY_LIMITS_RAW].orEmpty(), maxEntries = 100)
+                .toMutableMap()
+            val clamped = minutes.coerceIn(0, 480)
+            if (clamped <= 0) {
+                current.remove(componentKey)
+            } else {
+                current[componentKey] = clamped
+            }
+            prefs[Keys.APP_DAILY_LIMITS_RAW] = AppIntMapCodec.encode(current, maxEntries = 100)
+        }
+    }
+
+    suspend fun clearAllAppDailyLimits() {
+        ensureMigrated()
+        configStore.edit { it.remove(Keys.APP_DAILY_LIMITS_RAW) }
+    }
+
+    suspend fun setDigestPackageMuted(packageName: String, muted: Boolean) {
+        if (packageName.isBlank()) return
+        ensureMigrated()
+        configStore.edit { prefs ->
+            val current = prefs[Keys.MUTED_DIGEST_SET].orEmpty().toMutableSet()
+            if (muted) current.add(packageName) else current.remove(packageName)
+            prefs[Keys.MUTED_DIGEST_SET] = current
+        }
+    }
+
+    suspend fun setAppLanguageMode(mode: AppLanguageMode) {
+        ensureMigrated()
+        configStore.edit { it[Keys.APP_LANGUAGE_MODE] = mode.name }
+    }
+
+    suspend fun setKeyboardSuggestionsEnabled(enabled: Boolean) {
+        ensureMigrated()
+        imeStore.edit { it[Keys.KB_SUGGESTIONS_ENABLED] = enabled }
+    }
+
+    suspend fun recordKeyboardLearnedWord(word: String) {
+        val clean = word.trim()
+        if (clean.length !in 2..32 || clean.any { it.isWhitespace() || it.isDigit() }) return
+        ensureMigrated()
+        imeStore.edit { prefs ->
+            val current = AppIntMapCodec.decode(prefs[Keys.KB_USER_WORDS_RAW].orEmpty(), maxEntries = 250)
+                .toMutableMap()
+            current[clean] = ((current[clean] ?: 0) + 1).coerceAtMost(9_999)
+            prefs[Keys.KB_USER_WORDS_RAW] = AppIntMapCodec.encode(current, maxEntries = 250)
+        }
+    }
+
+    suspend fun clearKeyboardUserWords() {
+        ensureMigrated()
+        imeStore.edit { it.remove(Keys.KB_USER_WORDS_RAW) }
     }
 
     suspend fun setHomeAppsSortMode(mode: HomeAppsSortMode) {

@@ -86,8 +86,10 @@ import dev.moonmark.launcher.model.CalendarDisplayMode
 import dev.moonmark.launcher.model.DotGridDensity
 import dev.moonmark.launcher.model.HomeFolder
 import dev.moonmark.launcher.model.LauncherIconStyle
+import dev.moonmark.launcher.theme.LocalAppStrings
 import dev.moonmark.launcher.theme.LocalLauncherFonts
 import dev.moonmark.launcher.theme.LocalLauncherPalette
+import dev.moonmark.launcher.theme.forBilingualText
 
 @Composable
 fun DotMatrixBackdrop(
@@ -227,7 +229,8 @@ fun MonoHardwareKey(
     ) {
         Text(
             text = label,
-            style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+            style = (if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge)
+                .forBilingualText(label),
             color = fgColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -240,6 +243,7 @@ private fun defaultHardwareKeyDescription(label: String): String? = when (label.
     "CFG" -> "Settings"
     "ORD" -> "Reorder essentials"
     "REC" -> "Sort home apps by recent usage"
+    "FRQ" -> "Sort home apps by smart frecency"
     "ALL" -> "Show all recently used apps"
     "PIN" -> "Manual home apps order"
     "+FLD" -> "Create folder"
@@ -587,6 +591,8 @@ fun AppContextMenuDialog(
     currentAlias: String,
     currentCustomGlyph: String,
     isPinned: Boolean,
+    isAnchored: Boolean = false,
+    dailyLimitMinutes: Int = 0,
     canReorderPinned: Boolean = true,
     isGuarded: Boolean,
     folders: List<HomeFolder>,
@@ -594,6 +600,8 @@ fun AppContextMenuDialog(
     hapticsEnabled: Boolean = true,
     onLaunchShortcut: (AppShortcutItem) -> Unit = {},
     onTogglePin: () -> Unit,
+    onToggleAnchor: () -> Unit = {},
+    onCycleDailyLimit: () -> Unit = {},
     onMovePinned: (Int) -> Unit,
     onToggleGuard: () -> Unit,
     onSetAlias: (String) -> Unit,
@@ -607,6 +615,7 @@ fun AppContextMenuDialog(
     onDismiss: () -> Unit
 ) {
     val palette = LocalLauncherPalette.current
+    val strings = LocalAppStrings.current
     var showRename by remember(app.componentKey) { mutableStateOf(false) }
     var aliasDraft by remember(app.componentKey, currentAlias) {
         mutableStateOf(currentAlias.ifBlank { app.label })
@@ -670,8 +679,8 @@ fun AppContextMenuDialog(
                 // Native Android App Shortcuts (LauncherApps dynamic + manifest shortcuts)
                 if (shortcuts.isNotEmpty()) {
                     Text(
-                        text = "APP SHORTCUTS",
-                        style = MaterialTheme.typography.labelSmall,
+                        text = strings.appShortcutsHeader,
+                        style = MaterialTheme.typography.labelSmall.forBilingualText(strings.appShortcutsHeader),
                         color = palette.inkMuted
                     )
                     shortcuts.forEach { sc ->
@@ -687,10 +696,19 @@ fun AppContextMenuDialog(
                 }
 
                 MonoHardwareKey(
-                    label = if (isPinned) "[ - ] REMOVE FROM ESSENTIALS" else "[ + ] PIN TO ESSENTIALS",
+                    label = if (isPinned) strings.removeFromEssentials else strings.pinToEssentials,
                     onClick = onTogglePin,
                     modifier = Modifier.fillMaxWidth(),
                     filled = !isPinned,
+                    hapticsEnabled = hapticsEnabled
+                )
+
+                MonoHardwareKey(
+                    label = if (isAnchored) strings.unanchorFromTop else strings.anchorToTop,
+                    onClick = onToggleAnchor,
+                    modifier = Modifier.fillMaxWidth(),
+                    filled = isAnchored,
+                    compact = true,
                     hapticsEnabled = hapticsEnabled
                 )
 
@@ -700,14 +718,14 @@ fun AppContextMenuDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         MonoHardwareKey(
-                            label = "< MOVE EARLIER",
+                            label = strings.moveEarlier,
                             onClick = { onMovePinned(-1) },
                             modifier = Modifier.weight(1f),
                             compact = true,
                             hapticsEnabled = hapticsEnabled
                         )
                         MonoHardwareKey(
-                            label = "MOVE LATER >",
+                            label = strings.moveLater,
                             onClick = { onMovePinned(1) },
                             modifier = Modifier.weight(1f),
                             compact = true,
@@ -721,7 +739,7 @@ fun AppContextMenuDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     MonoHardwareKey(
-                        label = "ALIAS",
+                        label = strings.btnAlias,
                         onClick = { showRename = !showRename },
                         filled = showRename,
                         compact = true,
@@ -729,7 +747,7 @@ fun AppContextMenuDialog(
                         modifier = Modifier.weight(1f)
                     )
                     MonoHardwareKey(
-                        label = "ICON",
+                        label = strings.btnIcon,
                         onClick = { showGlyphPicker = !showGlyphPicker },
                         filled = showGlyphPicker || currentCustomGlyph.isNotBlank(),
                         compact = true,
@@ -737,7 +755,7 @@ fun AppContextMenuDialog(
                         modifier = Modifier.weight(1f)
                     )
                     MonoHardwareKey(
-                        label = "FOLDER",
+                        label = strings.btnFolder,
                         onClick = { showFolders = !showFolders },
                         filled = showFolders,
                         compact = true,
@@ -900,20 +918,28 @@ fun AppContextMenuDialog(
                 }
 
                 MonoHardwareKey(
-                    label = if (isGuarded) "[ X ] REMOVE FRICTION GUARD" else "[ # ] REQUIRE FRICTION CODE",
+                    label = if (isGuarded) strings.removeFrictionGuard else strings.requireFrictionCode,
                     onClick = onToggleGuard,
                     modifier = Modifier.fillMaxWidth(),
                     accent = isGuarded,
                     hapticsEnabled = hapticsEnabled
                 )
                 MonoHardwareKey(
-                    label = "[ / ] HIDE FROM A-Z LIST",
+                    label = if (dailyLimitMinutes > 0) "${strings.dailyLimitPrefix} ${dailyLimitMinutes}M" else strings.dailyLimitOff,
+                    onClick = onCycleDailyLimit,
+                    modifier = Modifier.fillMaxWidth(),
+                    accent = dailyLimitMinutes > 0,
+                    compact = true,
+                    hapticsEnabled = hapticsEnabled
+                )
+                MonoHardwareKey(
+                    label = strings.hideFromList,
                     onClick = onHide,
                     modifier = Modifier.fillMaxWidth(),
                     hapticsEnabled = hapticsEnabled
                 )
                 MonoHardwareKey(
-                    label = "[ * ] LOCK IN PRIVATE VAULT",
+                    label = strings.lockInVault,
                     onClick = onLockInVault,
                     modifier = Modifier.fillMaxWidth(),
                     hapticsEnabled = hapticsEnabled
@@ -923,7 +949,7 @@ fun AppContextMenuDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     MonoHardwareKey(
-                        label = "APP INFO",
+                        label = strings.btnAppInfo,
                         onClick = onAppInfo,
                         modifier = Modifier.weight(1f),
                         compact = true,
@@ -931,7 +957,7 @@ fun AppContextMenuDialog(
                     )
                     if (!app.isSystemApp) {
                         MonoHardwareKey(
-                            label = "UNINSTALL",
+                            label = strings.btnUninstall,
                             onClick = onUninstall,
                             modifier = Modifier.weight(1f),
                             compact = true,
@@ -943,7 +969,7 @@ fun AppContextMenuDialog(
 
             Spacer(modifier = Modifier.height(12.dp))
             MonoHardwareKey(
-                label = "CLOSE",
+                label = strings.btnClose,
                 onClick = onDismiss,
                 modifier = Modifier.fillMaxWidth(),
                 compact = true,

@@ -67,6 +67,7 @@ import dev.moonmark.launcher.model.FrictionMode
 import dev.moonmark.launcher.model.HomeFolder
 import dev.moonmark.launcher.model.LauncherSettings
 import dev.moonmark.launcher.service.NotificationDigestSnapshot
+import dev.moonmark.launcher.theme.LocalAppStrings
 import dev.moonmark.launcher.theme.LocalLauncherFonts
 import dev.moonmark.launcher.theme.LocalLauncherPalette
 import dev.moonmark.launcher.ui.components.DotStatusIndicator
@@ -886,12 +887,17 @@ fun NotificationDigestOverlay(
     digest: NotificationDigestSnapshot,
     hasNotificationAccess: Boolean,
     hapticsEnabled: Boolean,
+    mutedPackages: Set<String> = emptySet(),
     onOpenPackage: (String) -> Unit,
+    onClearPackage: (List<String>) -> Unit = {},
+    onClearAll: () -> Unit = {},
+    onToggleMutePackage: (String, Boolean) -> Unit = { _, _ -> },
     onGrantAccess: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val palette = LocalLauncherPalette.current
     val fonts = LocalLauncherFonts.current
+    val strings = LocalAppStrings.current
 
     Box(
         modifier = Modifier
@@ -907,7 +913,7 @@ fun NotificationDigestOverlay(
             modifier = Modifier
                 .widthIn(max = 520.dp)
                 .fillMaxWidth()
-                .heightIn(max = 560.dp)
+                .heightIn(max = 580.dp)
                 .combinedClickable(onClick = {}, onLongClick = {}),
             emphasized = true,
             contentPadding = PaddingValues(16.dp)
@@ -919,22 +925,37 @@ fun NotificationDigestOverlay(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     DotStatusIndicator(active = digest.totalUnread > 0, size = 9.dp)
+                    val digestHeader = "${strings.quietDigestTitle} // ${digest.totalUnread}"
                     Text(
-                        text = "QUIET DIGEST // ${digest.totalUnread}",
-                        fontFamily = fonts.displayFamily,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = palette.ink
+                        text = digestHeader,
+                        fontFamily = if (strings.isPersian) fonts.bodyFamily else fonts.displayFamily,
+                        style = MaterialTheme.typography.titleMedium.forBilingualText(digestHeader),
+                        color = palette.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                MonoHardwareKey(
-                    label = "CLOSE",
-                    onClick = onDismiss,
-                    compact = true,
-                    hapticsEnabled = hapticsEnabled
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (hasNotificationAccess && digest.summaries.isNotEmpty()) {
+                        MonoHardwareKey(
+                            label = strings.btnClearAll,
+                            onClick = onClearAll,
+                            compact = true,
+                            hapticsEnabled = hapticsEnabled
+                        )
+                    }
+                    MonoHardwareKey(
+                        label = "X",
+                        onClick = onDismiss,
+                        compact = true,
+                        hapticsEnabled = hapticsEnabled,
+                        contentDescription = "Close digest"
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -947,12 +968,12 @@ fun NotificationDigestOverlay(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "GRANT NOTIFICATION ACCESS TO SHOW SUBTLE RED DOTS ON ESSENTIALS AND BATCH-READ UNREAD SUMMARIES HERE.",
-                        style = MaterialTheme.typography.labelSmall,
+                        text = strings.grantNotificationAccessDesc,
+                        style = MaterialTheme.typography.labelSmall.forBilingualText(strings.grantNotificationAccessDesc),
                         color = palette.inkMuted
                     )
                     MonoHardwareKey(
-                        label = "GRANT NOTIFICATION ACCESS",
+                        label = strings.btnGrantNotificationAccess,
                         onClick = onGrantAccess,
                         accent = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -961,8 +982,8 @@ fun NotificationDigestOverlay(
                 }
             } else if (digest.summaries.isEmpty()) {
                 Text(
-                    text = "ALL CLEAR // ZERO UNREAD NOTIFICATIONS.",
-                    style = MaterialTheme.typography.labelMedium,
+                    text = strings.allClearDigest,
+                    style = MaterialTheme.typography.labelMedium.forBilingualText(strings.allClearDigest),
                     color = palette.inkMuted,
                     textAlign = TextAlign.Center,
                     modifier = Modifier
@@ -985,9 +1006,9 @@ fun NotificationDigestOverlay(
                                 .background(palette.surfaceElevated)
                                 .border(1.dp, palette.border, shape)
                                 .clickable { onOpenPackage(summary.packageName) }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             DotStatusIndicator(active = true, size = 7.dp)
                             Column(modifier = Modifier.weight(1f)) {
@@ -1029,10 +1050,57 @@ fun NotificationDigestOverlay(
                                     )
                                 }
                             }
+                            MonoHardwareKey(
+                                label = strings.btnMute,
+                                onClick = { onToggleMutePackage(summary.packageName, true) },
+                                compact = true,
+                                hapticsEnabled = hapticsEnabled
+                            )
+                            if (summary.notificationKeys.isNotEmpty()) {
+                                MonoHardwareKey(
+                                    label = "X",
+                                    onClick = { onClearPackage(summary.notificationKeys) },
+                                    compact = true,
+                                    hapticsEnabled = hapticsEnabled,
+                                    contentDescription = "Dismiss notifications for ${summary.appLabel}"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (mutedPackages.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                PixelDivider()
+                Spacer(modifier = Modifier.height(8.dp))
+                val mutedHdr = "${strings.mutedInDigestHeader} [${mutedPackages.size}]"
+                Text(
+                    text = mutedHdr,
+                    style = MaterialTheme.typography.labelSmall.forBilingualText(mutedHdr),
+                    color = palette.inkMuted
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    mutedPackages.sorted().take(6).forEach { pkg ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text(
-                                text = "OPEN >",
+                                text = pkg.substringAfterLast('.').uppercase(),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = palette.inkMuted
+                                color = palette.inkMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            MonoHardwareKey(
+                                label = strings.btnUnmute,
+                                onClick = { onToggleMutePackage(pkg, false) },
+                                compact = true,
+                                hapticsEnabled = hapticsEnabled
                             )
                         }
                     }

@@ -55,6 +55,8 @@ interface KeyboardViewListener {
     fun onCursorMove(delta: Int)
     fun onCursorSelectMove(delta: Int) {}
     fun onSelectPixelCategory(category: PixelSymbolCategory)
+    fun onSuggestionSelected(word: String) {}
+    fun onDismissSuggestions() {}
     fun onSwitchToNextIme() {}
 }
 
@@ -83,6 +85,8 @@ class MoonmarkKeyboardView(
         val rect: RectF,
         val action: KeyAction? = null,
         val pixelCategory: PixelSymbolCategory? = null,
+        val suggestionWord: String? = null,
+        val dismissSuggestions: Boolean = false,
         val isAccent: Boolean = false,
         val isActive: Boolean = false,
         val isEnabled: Boolean = true,
@@ -399,6 +403,28 @@ class MoonmarkKeyboardView(
                 action = KeyAction.SWITCH_PAGE_ALPHA,
                 isAccent = true
             )
+        } else if (runtimeState.page == KeyboardPage.ALPHA && runtimeState.suggestions.isNotEmpty()) {
+            val words = runtimeState.suggestions.take(3)
+            val backW = 30f * dp
+            val totalGap = topGap * words.size
+            val wordW = ((usableW - backW - totalGap) / words.size.toFloat()).coerceAtLeast(48f * dp)
+            var curX = sideMargin
+            topItems += TopBarItem(
+                label = "‹",
+                rect = RectF(curX, topBarTop, curX + backW, topBarTop + topBarH),
+                dismissSuggestions = true
+            )
+            curX += backW + topGap
+            words.forEachIndexed { idx, word ->
+                topItems += TopBarItem(
+                    label = word,
+                    rect = RectF(curX, topBarTop, curX + wordW, topBarTop + topBarH),
+                    suggestionWord = word,
+                    isActive = idx == 0,
+                    isPersian = KeyboardTextLogic.isPersianOrArabic(word)
+                )
+                curX += wordW + topGap
+            }
         } else {
             data class StripDef(
                 val label: String,
@@ -1097,8 +1123,12 @@ class MoonmarkKeyboardView(
                 if (topItem != null) {
                     activeTopItem = null
                     activePointerId = MotionEvent.INVALID_POINTER_ID
-                    topItem.pixelCategory?.let { listener.onSelectPixelCategory(it) }
-                    topItem.action?.let { listener.onActionTriggered(it) }
+                    when {
+                        topItem.dismissSuggestions -> listener.onDismissSuggestions()
+                        topItem.suggestionWord != null -> listener.onSuggestionSelected(topItem.suggestionWord)
+                        topItem.pixelCategory != null -> listener.onSelectPixelCategory(topItem.pixelCategory)
+                        topItem.action != null -> listener.onActionTriggered(topItem.action)
+                    }
                     invalidate()
                     return true
                 }

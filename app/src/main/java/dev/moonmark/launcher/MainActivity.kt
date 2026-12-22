@@ -63,14 +63,17 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.moonmark.launcher.data.PrivateVaultAuthManager
+import dev.moonmark.launcher.domain.FrictionGateLogic
 import dev.moonmark.launcher.domain.HomeAppsOrderLogic
 import dev.moonmark.launcher.domain.SpotlightCommandId
 import dev.moonmark.launcher.icon.DynamicIconTime
 import dev.moonmark.launcher.icon.LocalDynamicIconTime
 import dev.moonmark.launcher.model.HomeAppsSortMode
 import dev.moonmark.launcher.service.AppUpdateInstallBridge
+import dev.moonmark.launcher.theme.LocalAppStrings
 import dev.moonmark.launcher.theme.LocalLauncherPalette
 import dev.moonmark.launcher.theme.MoonmarkTheme
+import dev.moonmark.launcher.theme.forBilingualText
 import dev.moonmark.launcher.theme.paletteFor
 import dev.moonmark.launcher.ui.LauncherUiState
 import dev.moonmark.launcher.ui.LauncherViewModel
@@ -134,7 +137,8 @@ class MainActivity : ComponentActivity() {
                 themeId = effectiveThemeId,
                 displayFont = state.settings.displayFont,
                 bodyFont = state.settings.bodyFont,
-                contrast = state.settings.displayContrast
+                contrast = state.settings.displayContrast,
+                languageMode = state.settings.appLanguageMode
             ) {
                 LauncherRoot(
                     activity = this@MainActivity,
@@ -473,6 +477,9 @@ private fun LauncherRoot(
                         viewModel.executeSpotlightCommand(match)
                     }
                 },
+                onToggleChecklistItem = viewModel::toggleChecklistItem,
+                onToggleHabitToday = viewModel::toggleHabitToday,
+                onLaunchPinnedShortcut = viewModel::launchPinnedShortcut,
                 onClose = viewModel::closeDrawer
             )
         }
@@ -527,6 +534,14 @@ private fun LauncherRoot(
                 onCheckForUpdate = { viewModel.checkForAppUpdate(manual = true) },
                 onInstallUpdate = viewModel::installReadyUpdate,
                 onOpenUpdateReleasePage = viewModel::openUpdateReleasePage,
+                onSelectAppLanguageMode = viewModel::setAppLanguageMode,
+                onToggleKeyboardSuggestions = {
+                    viewModel.setKeyboardSuggestionsEnabled(!state.settings.keyboardSuggestionsEnabled)
+                },
+                onClearKeyboardUserWords = viewModel::clearKeyboardUserWords,
+                onClearAllDailyLimits = viewModel::clearAllAppDailyLimits,
+                onClearCrashLog = viewModel::clearLocalCrashLog,
+                onCrashLogCopied = { viewModel.showStatusBanner("CRASH LOG COPIED") },
                 onToggleLiteMode = {
                     viewModel.updateBooleanSetting(litePerformanceMode = !state.settings.litePerformanceMode)
                 },
@@ -625,7 +640,8 @@ private fun LauncherRoot(
                 sortMode = state.settings.homeAppsSortMode,
                 appLastUsedMs = state.settings.appLastUsedMs,
                 recentAppKeys = state.settings.recentAppKeys,
-                systemLastUsedByPackage = state.systemLastUsedByPackage
+                systemLastUsedByPackage = state.systemLastUsedByPackage,
+                appLaunchCounts = state.settings.appLaunchCounts
             )
             FolderModalOverlay(
                 folder = activeFolder,
@@ -653,7 +669,11 @@ private fun LauncherRoot(
                 digest = state.notifications,
                 hasNotificationAccess = state.hasNotificationAccess,
                 hapticsEnabled = state.settings.hapticsEnabled,
+                mutedPackages = state.settings.mutedDigestPackages,
                 onOpenPackage = viewModel::launchPackageFromDigest,
+                onClearPackage = viewModel::dismissDigestNotifications,
+                onClearAll = viewModel::clearAllDigestNotifications,
+                onToggleMutePackage = viewModel::setDigestPackageMuted,
                 onGrantAccess = viewModel::openNotificationAccessSettings,
                 onDismiss = viewModel::closeNotificationDigest
             )
@@ -717,6 +737,8 @@ private fun LauncherRoot(
                 currentAlias = state.settings.appAliases[targetApp.componentKey].orEmpty(),
                 currentCustomGlyph = state.settings.customAppGlyphs[targetApp.componentKey].orEmpty(),
                 isPinned = targetApp.componentKey in state.settings.pinnedComponents,
+                isAnchored = targetApp.componentKey in state.settings.anchoredHomeKeys,
+                dailyLimitMinutes = FrictionGateLogic.dailyLimitMinutesFor(targetApp.componentKey, state.settings),
                 canReorderPinned = state.settings.homeAppsSortMode == HomeAppsSortMode.MANUAL,
                 isGuarded = targetApp.componentKey in state.settings.guardedComponents,
                 folders = state.settings.folders,
@@ -724,6 +746,8 @@ private fun LauncherRoot(
                 hapticsEnabled = state.settings.hapticsEnabled,
                 onLaunchShortcut = viewModel::launchAppShortcut,
                 onTogglePin = { viewModel.togglePinApp(targetApp) },
+                onToggleAnchor = { viewModel.toggleAnchoredHomeApp(targetApp) },
+                onCycleDailyLimit = { viewModel.cycleAppDailyLimit(targetApp) },
                 onMovePinned = { delta -> viewModel.movePinnedApp(targetApp, delta) },
                 onToggleGuard = { viewModel.toggleGuardApp(targetApp) },
                 onSetAlias = { alias -> viewModel.setAppAlias(targetApp, alias) },
@@ -744,6 +768,7 @@ private fun LauncherRoot(
             SetupWizardOverlay(
                 state = state,
                 onSelectTheme = viewModel::setTheme,
+                onSelectAppLanguageMode = viewModel::setAppLanguageMode,
                 onSelectCalendarMode = viewModel::setCalendarDisplayMode,
                 onSelectIconStyle = viewModel::setIconStyle,
                 onSelectDockMode = viewModel::setBottomDockMode,
@@ -786,9 +811,10 @@ private fun LauncherRoot(
                         textAlign = TextAlign.Center
                     )
                     if (state.statusBannerCanUndo) {
+                        val undoLabel = LocalAppStrings.current.btnUndo
                         Text(
-                            text = "[ UNDO ]",
-                            style = MaterialTheme.typography.labelLarge,
+                            text = undoLabel,
+                            style = MaterialTheme.typography.labelLarge.forBilingualText(undoLabel),
                             color = palette.accent,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))

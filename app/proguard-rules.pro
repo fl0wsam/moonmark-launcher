@@ -2,6 +2,7 @@
 -keep class dev.moonmark.launcher.service.** { *; }
 -keep class dev.moonmark.launcher.wallpaper.** { *; }
 -keep class dev.moonmark.launcher.keyboard.** { *; }
+-keep class dev.moonmark.launcher.MoonmarkApplication { *; }
 -keep class dev.moonmark.launcher.MoonmarkConfigBridgeActivity { *; }
 -keep class dev.moonmark.launcher.PinShortcutActivity { *; }
 

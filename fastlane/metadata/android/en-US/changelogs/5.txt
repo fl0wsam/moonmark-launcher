@@ -1,0 +1,10 @@
+Moonmark Launcher v1.4.0 — Daily-Driver Pro Suite:
+- Dedicated Production Release Signing Key for seamless future GitHub auto-updates
+- Smart Frecency Home Ordering (FRQ) & up to 4 Locked Top Anchors (hybrid fixed + dynamic apps)
+- Per-App Daily Screen-Time Limits (15M / 30M / 60M) with auto-escalated friction guard & 7-Day Detox History bar chart
+- Offline EN/FA Keyboard Word Suggestions, Iranian Persian ZWNJ rescue, and clearable Local Personal Dictionary
+- Enhanced Quiet Notification Digest (per-app dismiss, Clear All, and per-app Digest Mute/Unmute)
+- Monthly Shamsi & Gregorian Pixel Calendar Widget with Android Calendar event dots
+- Spotlight 3.0: /update, /wifi, /bt, /timer commands plus 1-tap Checklist, Habit, and Pinned Shortcut search
+- Full English & Persian (فارسی) UI Localization with live RTL layout switching
+- Offline Local Crash Diagnostics Viewer & ART Startup Baseline Profile

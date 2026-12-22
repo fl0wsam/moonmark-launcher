@@ -258,12 +258,16 @@ class HealthAndUsageRepository(
                 AppUsageItem(packageName = pkg, label = label, minutes = mins)
             }
 
+        val packageMinutesToday = aggregated.mapValues { (_, ms) -> ms / 60_000L }
+            .filterValues { it > 0L }
+
         HealthUsageSnapshot(
             stepsToday = stepsToday,
             hasStepSensor = sensorPresent,
             hasActivityPermission = activityGranted,
             screenTimeMinutes = totalMinutes,
             topApps = top,
+            packageMinutesToday = packageMinutesToday,
             hasUsagePermission = true
         )
     }

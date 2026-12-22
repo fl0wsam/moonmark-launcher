@@ -95,8 +95,34 @@ class CalendarRepository(private val context: Context) {
             }
         }
 
+        val eventDatesIso = HashSet<String>(32)
+        runCatching {
+            val monthStartMs = today.minusDays(15).atStartOfDay(zone).toInstant().toEpochMilli()
+            val monthEndMs = today.plusDays(45).atStartOfDay(zone).toInstant().toEpochMilli()
+            val monthUri = CalendarContract.Instances.CONTENT_URI.buildUpon()
+            ContentUris.appendId(monthUri, monthStartMs)
+            ContentUris.appendId(monthUri, monthEndMs)
+            context.contentResolver.query(
+                monthUri.build(),
+                arrayOf(CalendarContract.Instances.BEGIN, CalendarContract.Instances.ALL_DAY),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val beginMs = cursor.getLong(0)
+                    val allDay = cursor.getInt(1) == 1
+                    val eventDate = Instant.ofEpochMilli(beginMs).atZone(
+                        if (allDay) java.time.ZoneOffset.UTC else zone
+                    ).toLocalDate()
+                    eventDatesIso.add(eventDate.toString())
+                }
+            }
+        }
+
         AgendaSnapshot(
             events = events,
+            eventDatesIso = eventDatesIso,
             hasCalendarPermission = true
         )
     }

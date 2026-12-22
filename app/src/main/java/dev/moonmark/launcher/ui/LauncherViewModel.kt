@@ -25,6 +25,7 @@ import dev.moonmark.launcher.data.ContactSearchRepository
 import dev.moonmark.launcher.data.HardwareControlRepository
 import dev.moonmark.launcher.data.HealthAndUsageRepository
 import dev.moonmark.launcher.data.LauncherBackupCodec
+import dev.moonmark.launcher.data.LocalCrashHandler
 import dev.moonmark.launcher.data.MediaControlController
 import dev.moonmark.launcher.data.PrivateVaultAuthManager
 import dev.moonmark.launcher.data.SettingsRepository
@@ -52,6 +53,7 @@ import dev.moonmark.launcher.model.AiProviderId
 import dev.moonmark.launcher.model.AiQuotaSnapshot
 import dev.moonmark.launcher.model.AiServiceConfig
 import dev.moonmark.launcher.model.AppEntry
+import dev.moonmark.launcher.model.AppLanguageMode
 import dev.moonmark.launcher.model.AppShortcutItem
 import dev.moonmark.launcher.model.AppUpdateSnapshot
 import dev.moonmark.launcher.model.AppUpdateStatus
@@ -128,7 +130,10 @@ data class FrictionChallenge(
     val enteredDigits: String = "",
     val mismatchCount: Int = 0,
     val remainingCooldownSeconds: Int = 0,
-    val selectedBudgetMinutes: Int = 5
+    val cooldownTotalSeconds: Int = 0,
+    val selectedBudgetMinutes: Int = 5,
+    val isDailyLimitExceeded: Boolean = false,
+    val dailyLimitMinutes: Int = 0
 )
 
 @Immutable
@@ -183,6 +188,7 @@ data class LauncherUiState(
     val contextMenuApp: AppEntry? = null,
     val frictionChallenge: FrictionChallenge? = null,
     val appUpdate: AppUpdateSnapshot = AppUpdateSnapshot(currentVersionName = BuildConfig.VERSION_NAME),
+    val lastCrashLog: String? = null,
     val statusBanner: String? = null,
     val statusBannerCanUndo: Boolean = false
 )
@@ -215,6 +221,7 @@ private data class OverlayState(
     val contextMenuShortcuts: List<AppShortcutItem> = emptyList(),
     val forceShowSetupWizard: Boolean = false,
     val appUpdate: AppUpdateSnapshot = AppUpdateSnapshot(currentVersionName = BuildConfig.VERSION_NAME),
+    val lastCrashLog: String? = null,
     val statusBanner: String? = null,
     val statusBannerCanUndo: Boolean = false
 )
@@ -372,11 +379,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         settingsRepo.settingsFlow.map {
             AppDerivationKeys(
                 pinned = it.pinnedComponents,
+                anchoredHomeKeys = it.anchoredHomeKeys,
                 hidden = it.hiddenComponents,
                 vaulted = it.vaultedComponents,
                 aliases = it.appAliases,
                 sortMode = it.homeAppsSortMode,
                 appLastUsedMs = it.appLastUsedMs,
+                appLaunchCounts = it.appLaunchCounts,
                 recentAppKeys = it.recentAppKeys,
                 maxPinnedEssentials = it.maxPinnedEssentials
             )
@@ -395,6 +404,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             appLastUsedMs = keys.appLastUsedMs,
             recentAppKeys = keys.recentAppKeys,
             systemLastUsedByPackage = systemLastUsed,
+            appLaunchCounts = keys.appLaunchCounts,
+            anchoredKeys = keys.anchoredHomeKeys,
             maxCount = keys.maxPinnedEssentials
         )
         val filtered = AppFilterLogic.filterAndRank(
@@ -447,11 +458,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         )
 
         val vaultedPackages = settings.vaultedComponents.map { it.substringBefore('/') }.toSet()
-        val safeNotifications = if (vaultedPackages.isEmpty()) {
+        val hiddenDigestPackages = vaultedPackages + settings.mutedDigestPackages
+        val safeNotifications = if (hiddenDigestPackages.isEmpty()) {
             notifications
         } else {
-            val filteredSummaries = notifications.summaries.filterNot { it.packageName in vaultedPackages }
-            val filteredCounts = notifications.countsByPackage.filterKeys { it !in vaultedPackages }
+            val filteredSummaries = notifications.summaries.filterNot { it.packageName in hiddenDigestPackages }
+            val filteredCounts = notifications.countsByPackage.filterKeys { it !in hiddenDigestPackages }
             notifications.copy(
                 countsByPackage = filteredCounts,
                 summaries = filteredSummaries,
@@ -507,6 +519,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             contextMenuApp = overlay.contextMenuApp,
             frictionChallenge = overlay.frictionChallenge,
             appUpdate = overlay.appUpdate,
+            lastCrashLog = overlay.lastCrashLog,
             statusBanner = overlay.statusBanner,
             statusBannerCanUndo = overlay.statusBannerCanUndo
         )
@@ -884,11 +897,17 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         lastCalendarHealthRefreshMs = nowElapsed
         viewModelScope.launch {
             val settings = settingsRepo.settingsFlow.first()
-            val needCalendar = settings.showWidgetBay && HomeWidgetType.CALENDAR_COUNTDOWN in settings.enabledWidgets
-            val needHealth = settings.showWidgetBay && HomeWidgetType.PEDOMETER_SCREENTIME in settings.enabledWidgets
+            val needCalendar = settings.showWidgetBay &&
+                (HomeWidgetType.CALENDAR_COUNTDOWN in settings.enabledWidgets ||
+                    HomeWidgetType.MONTHLY_CALENDAR in settings.enabledWidgets)
+            val needHealth = (settings.showWidgetBay && HomeWidgetType.PEDOMETER_SCREENTIME in settings.enabledWidgets) ||
+                settings.appDailyLimitsMinutes.isNotEmpty()
             if (!needCalendar && !needHealth) return@launch
             val agenda = if (needCalendar) calendarRepo.loadUpcomingEvents(use24Hour = settings.use24HourClock) else null
             val usage = if (needHealth) healthUsageRepo.loadUsageSnapshot(stepsToday = latestSteps.value) else null
+            if (usage != null && usage.hasUsagePermission) {
+                settingsRepo.recordTodayScreenMinutes(usage.screenTimeMinutes)
+            }
             widgetRuntime.update { cur ->
                 cur.copy(
                     agenda = agenda ?: cur.agenda,
@@ -1884,6 +1903,34 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         overlayState.update { it.copy(isNotificationDigestOpen = false) }
     }
 
+    fun dismissDigestNotifications(keys: List<String>) {
+        if (keys.isEmpty()) return
+        playKeySound()
+        val ok = NotificationDigestBridge.dismissNotificationKeys(keys)
+        if (!ok) {
+            showStatusBanner("NOTIFICATION SERVICE DISCONNECTED")
+        }
+    }
+
+    fun clearAllDigestNotifications() {
+        playKeySound()
+        val ok = NotificationDigestBridge.dismissAllNotifications()
+        if (ok) {
+            showStatusBanner("CLEARABLE NOTIFICATIONS DISMISSED")
+        } else {
+            showStatusBanner("NOTIFICATION SERVICE DISCONNECTED")
+        }
+    }
+
+    fun setDigestPackageMuted(packageName: String, muted: Boolean) {
+        playKeySound()
+        viewModelScope.launch {
+            settingsRepo.setDigestPackageMuted(packageName, muted)
+            val shortName = packageName.substringAfterLast('.').uppercase()
+            showStatusBanner(if (muted) "DIGEST MUTED // $shortName" else "DIGEST UNMUTED // $shortName")
+        }
+    }
+
     fun launchPackageFromDigest(packageName: String) {
         closeNotificationDigest()
         val state = uiState.value
@@ -1985,6 +2032,23 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 contextMenuApp = null
             )
         }
+        viewModelScope.launch {
+            val log = withContext(Dispatchers.IO) {
+                LocalCrashHandler.readCrashLog(getApplication())
+            }
+            overlayState.update { it.copy(lastCrashLog = log) }
+        }
+    }
+
+    fun clearLocalCrashLog() {
+        playKeySound()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                LocalCrashHandler.clearCrashLog(getApplication())
+            }
+            overlayState.update { it.copy(lastCrashLog = null) }
+            showStatusBanner("CRASH LOG CLEARED")
+        }
     }
 
     fun executeSpotlightCommand(match: SpotlightCommandMatch) {
@@ -2013,6 +2077,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             SpotlightCommandId.VAULT -> Unit // Handled by MainActivity biometric/PIN flow
             SpotlightCommandId.MUTE -> cycleRingerProfile()
             SpotlightCommandId.DIAL -> toggleHomeClockStyle()
+            SpotlightCommandId.UPDATE -> checkForAppUpdate(manual = true)
+            SpotlightCommandId.WIFI -> openNetworkPanel()
+            SpotlightCommandId.BLUETOOTH -> openBluetoothSettings()
+            SpotlightCommandId.TIMER -> {
+                val mins = match.argument.toIntOrNull()?.coerceIn(5, 90)
+                startFocusForMinutes(mins ?: uiState.value.settings.focusMinutes)
+            }
             SpotlightCommandId.SETTINGS -> openSettings()
         }
     }
@@ -2101,16 +2172,24 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val state = uiState.value
         val policy = state.effectivePolicy
         val focusLockActive = state.isFocusLockActive
+        val usageMap = state.healthUsage.packageMinutesToday
 
         if (FrictionGateLogic.shouldRequireFriction(
                 componentKey = app.componentKey,
                 settings = state.settings,
                 focusLockActive = focusLockActive,
-                effectiveModeOverride = policy.effectiveFrictionMode
+                effectiveModeOverride = policy.effectiveFrictionMode,
+                packageUsageMinutesToday = usageMap
             )
         ) {
+            val limitExceeded = FrictionGateLogic.isDailyLimitExceeded(
+                componentKey = app.componentKey,
+                settings = state.settings,
+                packageUsageMinutesToday = usageMap
+            )
+            val limitMinutes = FrictionGateLogic.dailyLimitMinutesFor(app.componentKey, state.settings)
             playKeySound()
-            startFrictionChallenge(app, state.settings, policy)
+            startFrictionChallenge(app, state.settings, policy, limitExceeded, limitMinutes)
         } else {
             playKeySound()
             launchAppImmediately(app)
@@ -2120,10 +2199,16 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private fun startFrictionChallenge(
         app: AppEntry,
         settings: LauncherSettings,
-        policy: EffectiveDetoxPolicy
+        policy: EffectiveDetoxPolicy,
+        isDailyLimitExceeded: Boolean = false,
+        dailyLimitMinutes: Int = 0
     ) {
-        val code = FrictionGateLogic.generateCode(policy.effectiveCodeLength)
-        val cooldown = policy.effectiveCooldownSeconds
+        val (effectiveLength, cooldown) = FrictionGateLogic.effectiveChallengeParams(
+            baseCodeLength = policy.effectiveCodeLength,
+            baseCooldownSeconds = policy.effectiveCooldownSeconds,
+            limitExceeded = isDailyLimitExceeded
+        )
+        val code = FrictionGateLogic.generateCode(effectiveLength)
         cooldownJob?.cancel()
         overlayState.update {
             it.copy(
@@ -2133,7 +2218,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     enteredDigits = "",
                     mismatchCount = 0,
                     remainingCooldownSeconds = cooldown,
-                    selectedBudgetMinutes = if (settings.intentBudgetEnabled) settings.defaultBudgetMinutes else 0
+                    cooldownTotalSeconds = cooldown,
+                    selectedBudgetMinutes = if (settings.intentBudgetEnabled) settings.defaultBudgetMinutes else 0,
+                    isDailyLimitExceeded = isDailyLimitExceeded,
+                    dailyLimitMinutes = dailyLimitMinutes
                 )
             )
         }
@@ -2410,6 +2498,54 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         dismissAppContextMenu()
     }
 
+    fun toggleAnchoredHomeApp(app: AppEntry) {
+        val currentAnchored = uiState.value.settings.anchoredHomeKeys
+        val alreadyAnchored = app.componentKey in currentAnchored
+        if (!alreadyAnchored && currentAnchored.size >= HomeAppsOrderLogic.MAX_ANCHORED_APPS) {
+            soundEngine.playError(uiState.value.settings.retroSoundsEnabled)
+            showStatusBanner("MAX ${HomeAppsOrderLogic.MAX_ANCHORED_APPS} TOP ANCHORS REACHED")
+            return
+        }
+        viewModelScope.launch {
+            val nowAnchored = settingsRepo.toggleAnchoredHomeApp(app.componentKey)
+            soundEngine.playConfirm(uiState.value.settings.retroSoundsEnabled)
+            showStatusBanner(
+                if (nowAnchored) "LOCKED TO TOP // ${app.label.uppercase()}"
+                else "TOP ANCHOR REMOVED // ${app.label.uppercase()}"
+            )
+        }
+        dismissAppContextMenu()
+    }
+
+    fun cycleAppDailyLimit(app: AppEntry) {
+        val cur = FrictionGateLogic.dailyLimitMinutesFor(app.componentKey, uiState.value.settings)
+        val steps = listOf(0, 15, 30, 60)
+        val idx = steps.indexOf(cur)
+        val next = steps[(idx + 1) % steps.size]
+        setAppDailyLimit(app, next)
+    }
+
+    fun setAppDailyLimit(app: AppEntry, minutes: Int) {
+        playKeySound()
+        viewModelScope.launch {
+            settingsRepo.setAppDailyLimitMinutes(app.componentKey, minutes)
+            if (minutes > 0) {
+                refreshCalendarAndHealth(force = true)
+                showStatusBanner("DAILY LIMIT ${minutes}M // ${app.label.uppercase()}")
+            } else {
+                showStatusBanner("DAILY LIMIT OFF // ${app.label.uppercase()}")
+            }
+        }
+    }
+
+    fun clearAllAppDailyLimits() {
+        playKeySound()
+        viewModelScope.launch {
+            settingsRepo.clearAllAppDailyLimits()
+            showStatusBanner("ALL DAILY APP LIMITS CLEARED")
+        }
+    }
+
     fun hideApp(app: AppEntry) {
         viewModelScope.launch {
             settingsRepo.setHidden(app.componentKey, hidden = true)
@@ -2667,6 +2803,30 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             KeyboardStatusHelper.openEnableKeyboardSettings(getApplication())
         }
         refreshSystemPermissions()
+    }
+
+    fun setKeyboardSuggestionsEnabled(enabled: Boolean) {
+        playKeySound()
+        viewModelScope.launch {
+            settingsRepo.setKeyboardSuggestionsEnabled(enabled)
+            showStatusBanner(if (enabled) "KEYBOARD SUGGESTIONS ON" else "KEYBOARD SUGGESTIONS OFF")
+        }
+    }
+
+    fun clearKeyboardUserWords() {
+        playKeySound()
+        viewModelScope.launch {
+            settingsRepo.clearKeyboardUserWords()
+            showStatusBanner("PERSONAL DICTIONARY CLEARED")
+        }
+    }
+
+    fun setAppLanguageMode(mode: AppLanguageMode) {
+        playKeySound()
+        viewModelScope.launch {
+            settingsRepo.setAppLanguageMode(mode)
+            showStatusBanner("LANGUAGE // ${mode.displayName}")
+        }
     }
 
     // --- Pro Launcher Actions ---
@@ -3080,11 +3240,13 @@ private data class Quint<A, B, C, D, E>(val a: A, val b: B, val c: C, val d: D, 
 
 private data class AppDerivationKeys(
     val pinned: List<String>,
+    val anchoredHomeKeys: List<String>,
     val hidden: Set<String>,
     val vaulted: Set<String>,
     val aliases: Map<String, String>,
     val sortMode: HomeAppsSortMode,
     val appLastUsedMs: Map<String, Long>,
+    val appLaunchCounts: Map<String, Int>,
     val recentAppKeys: List<String>,
     val maxPinnedEssentials: Int
 )

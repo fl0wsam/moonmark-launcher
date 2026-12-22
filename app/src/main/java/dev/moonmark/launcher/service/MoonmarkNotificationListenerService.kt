@@ -37,7 +37,8 @@ data class RawNotificationRecord(
     val text: String,
     val isOngoing: Boolean,
     val isGroupSummary: Boolean,
-    val postedAtMs: Long
+    val postedAtMs: Long,
+    val notificationKey: String = ""
 )
 
 @Immutable
@@ -47,7 +48,8 @@ data class QuietNotificationSummary(
     val count: Int,
     val latestTitle: String,
     val latestPreview: String,
-    val latestPostedAtMs: Long
+    val latestPostedAtMs: Long,
+    val notificationKeys: List<String> = emptyList()
 )
 
 @Immutable
@@ -88,7 +90,8 @@ object NotificationDigestAggregator {
                     count = list.size,
                     latestTitle = newest.title.ifBlank { newest.appLabel },
                     latestPreview = newest.text,
-                    latestPostedAtMs = newest.postedAtMs
+                    latestPostedAtMs = newest.postedAtMs,
+                    notificationKeys = list.mapNotNull { it.notificationKey.takeIf(String::isNotBlank) }.distinct()
                 )
             }
             .sortedByDescending { it.latestPostedAtMs }
@@ -121,8 +124,35 @@ object NotificationDigestBridge {
     @Volatile
     private var refreshCallback: WeakReference<() -> Unit>? = null
 
+    @Volatile
+    private var dismissKeysCallback: WeakReference<(List<String>) -> Unit>? = null
+
+    @Volatile
+    private var clearAllCallback: WeakReference<() -> Unit>? = null
+
     internal fun attachRefreshCallback(cb: (() -> Unit)?) {
         refreshCallback = cb?.let { WeakReference(it) }
+    }
+
+    internal fun attachDismissCallbacks(
+        onDismissKeys: ((List<String>) -> Unit)?,
+        onClearAll: (() -> Unit)?
+    ) {
+        dismissKeysCallback = onDismissKeys?.let { WeakReference(it) }
+        clearAllCallback = onClearAll?.let { WeakReference(it) }
+    }
+
+    fun dismissNotificationKeys(keys: List<String>): Boolean {
+        if (keys.isEmpty()) return false
+        val cb = dismissKeysCallback?.get() ?: return false
+        cb.invoke(keys)
+        return true
+    }
+
+    fun dismissAllNotifications(): Boolean {
+        val cb = clearAllCallback?.get() ?: return false
+        cb.invoke()
+        return true
     }
 
     fun setVaultedPackages(packages: Set<String>) {
@@ -201,12 +231,32 @@ class MoonmarkNotificationListenerService : NotificationListenerService() {
             MediaSessionBridge.update(MediaPlaybackSnapshot(hasNotificationAccess = true))
         }
         NotificationDigestBridge.attachRefreshCallback { publishActiveNotifications() }
+        NotificationDigestBridge.attachDismissCallbacks(
+            onDismissKeys = { keys ->
+                keys.forEach { key -> runCatching { cancelNotification(key) } }
+                publishActiveNotifications()
+            },
+            onClearAll = {
+                val vaulted = NotificationDigestBridge.getVaultedPackages()
+                val active = runCatching { activeNotifications?.toList().orEmpty() }.getOrDefault(emptyList())
+                active.forEach { sbn ->
+                    val flags = sbn.notification?.flags ?: 0
+                    val ongoing = (flags and Notification.FLAG_ONGOING_EVENT) != 0 ||
+                        (flags and Notification.FLAG_FOREGROUND_SERVICE) != 0
+                    if (!ongoing && sbn.packageName != packageName && sbn.packageName !in vaulted && sbn.isClearable) {
+                        runCatching { cancelNotification(sbn.key) }
+                    }
+                }
+                publishActiveNotifications()
+            }
+        )
         publishActiveNotifications()
     }
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
         NotificationDigestBridge.attachRefreshCallback(null)
+        NotificationDigestBridge.attachDismissCallbacks(null, null)
         cleanupController()
         runCatching {
             sessionManager?.removeOnActiveSessionsChangedListener(sessionsChangedListener)
@@ -245,6 +295,7 @@ class MoonmarkNotificationListenerService : NotificationListenerService() {
         }
         MediaSessionBridge.update(MediaPlaybackSnapshot(hasNotificationAccess = false))
         NotificationDigestBridge.attachRefreshCallback(null)
+        NotificationDigestBridge.attachDismissCallbacks(null, null)
         NotificationDigestBridge.clear()
         AiQuotaNotificationBridge.clear()
         appLabelCache.clear()
@@ -279,7 +330,8 @@ class MoonmarkNotificationListenerService : NotificationListenerService() {
                 isOngoing = (flags and Notification.FLAG_ONGOING_EVENT) != 0 ||
                     (flags and Notification.FLAG_FOREGROUND_SERVICE) != 0,
                 isGroupSummary = (flags and Notification.FLAG_GROUP_SUMMARY) != 0,
-                postedAtMs = sbn.postTime
+                postedAtMs = sbn.postTime,
+                notificationKey = if (sbn.isClearable) sbn.key.orEmpty() else ""
             )
         }
         NotificationDigestBridge.update(

@@ -103,6 +103,11 @@ enum class HomeAppsSortMode(
         shortCode = "REC",
         description = "Pinned Home apps sorted with most recently used first"
     ),
+    FRECENCY(
+        displayName = "SMART FRECENCY",
+        shortCode = "FRQ",
+        description = "Blends launch frequency + recency so daily favorites stay high"
+    ),
     ALL_RECENT(
         displayName = "ALL RECENT APPS",
         shortCode = "ALL",
@@ -113,6 +118,15 @@ enum class HomeAppsSortMode(
         shortCode = "PIN",
         description = "Keep custom drag-and-drop Essentials order"
     )
+}
+
+enum class AppLanguageMode(
+    val displayName: String,
+    val shortCode: String
+) {
+    SYSTEM("AUTO (SYSTEM)", "SYS"),
+    ENGLISH("ENGLISH", "EN"),
+    PERSIAN("فارسی", "فا")
 }
 
 enum class FrictionMode(val displayName: String, val description: String) {

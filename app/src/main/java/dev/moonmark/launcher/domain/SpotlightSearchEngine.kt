@@ -1,5 +1,8 @@
 package dev.moonmark.launcher.domain
 
+import dev.moonmark.launcher.model.ChecklistItem
+import dev.moonmark.launcher.model.HabitItem
+import dev.moonmark.launcher.model.PinnedShortcutEntry
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -38,6 +41,10 @@ enum class SpotlightCommandId(
     VAULT("/vault", "PRIVATE VAULT", "Authenticate and open hidden vault"),
     MUTE("/mute", "CYCLE RINGER", "Toggle RING / VIBRATE / SILENT"),
     DIAL("/dial", "TOGGLE LUNAR DIAL", "Switch Lunar Dial <-> Digital Matrix"),
+    UPDATE("/update", "CHECK UPDATE", "Check GitHub Releases for latest APK"),
+    WIFI("/wifi", "WI-FI PANEL", "Open system network & Wi-Fi panel"),
+    BLUETOOTH("/bt", "BLUETOOTH", "Open Bluetooth devices & pairing"),
+    TIMER("/timer", "FOCUS TIMER", "Start focus countdown (e.g. /timer 15)"),
     SETTINGS("/settings", "OPEN CONFIG", "Open Moonmark Launcher Settings")
 }
 
@@ -336,6 +343,73 @@ object SpotlightSearchEngine {
         return SpotlightCommandId.entries
             .filter { it.command.startsWith(cmdPrefix) || it.name.lowercase(Locale.US).startsWith(cmdPrefix.removePrefix("/")) }
             .map { SpotlightCommandMatch(it, trimmed, arg) }
+    }
+
+    /**
+     * Matches local Checklist tasks inside Spotlight search (requires >= 2 chars, non-slash query).
+     */
+    fun matchChecklistItems(
+        items: List<ChecklistItem>,
+        rawQuery: String,
+        limit: Int = 3
+    ): List<ChecklistItem> {
+        val queries = spotlightSearchVariants(rawQuery)
+        if (queries.isEmpty()) return emptyList()
+        return items
+            .filter { item ->
+                val text = item.text.lowercase(Locale.ROOT)
+                queries.any { q -> text.contains(q) || fuzzySubsequenceScore(text, q) != null }
+            }
+            .sortedBy { it.completed }
+            .take(limit.coerceAtLeast(0))
+    }
+
+    /**
+     * Matches local Habits inside Spotlight search (requires >= 2 chars, non-slash query).
+     */
+    fun matchHabits(
+        habits: List<HabitItem>,
+        rawQuery: String,
+        limit: Int = 3
+    ): List<HabitItem> {
+        val queries = spotlightSearchVariants(rawQuery)
+        if (queries.isEmpty()) return emptyList()
+        return habits
+            .filter { habit ->
+                val title = habit.title.lowercase(Locale.ROOT)
+                queries.any { q -> title.contains(q) || fuzzySubsequenceScore(title, q) != null }
+            }
+            .take(limit.coerceAtLeast(0))
+    }
+
+    /**
+     * Matches Pinned Web/App Shortcuts inside Spotlight search (requires >= 2 chars, non-slash query).
+     */
+    fun matchPinnedShortcuts(
+        shortcuts: List<PinnedShortcutEntry>,
+        rawQuery: String,
+        limit: Int = 3
+    ): List<PinnedShortcutEntry> {
+        val queries = spotlightSearchVariants(rawQuery)
+        if (queries.isEmpty()) return emptyList()
+        return shortcuts
+            .filter { sc ->
+                val label = sc.label.lowercase(Locale.ROOT)
+                queries.any { q -> label.contains(q) || matchesAcronym(sc.label, q) || fuzzySubsequenceScore(label, q) != null }
+            }
+            .take(limit.coerceAtLeast(0))
+    }
+
+    private fun spotlightSearchVariants(rawQuery: String): List<String> {
+        val clean = normalizeDigits(rawQuery).trim()
+        if (clean.length < 2 || clean.startsWith("/")) return emptyList()
+        val lower = clean.lowercase(Locale.ROOT)
+        val qwerty = transliteratePersianLayoutToQwerty(clean)?.lowercase(Locale.ROOT)
+        return if (qwerty != null && qwerty != lower && qwerty.length >= 2) {
+            listOf(lower, qwerty)
+        } else {
+            listOf(lower)
+        }
     }
 
     private fun formatNumber(value: Double): String {
