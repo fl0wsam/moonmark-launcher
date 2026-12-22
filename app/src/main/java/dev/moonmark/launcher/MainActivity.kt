@@ -63,9 +63,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.moonmark.launcher.data.PrivateVaultAuthManager
+import dev.moonmark.launcher.domain.HomeAppsOrderLogic
 import dev.moonmark.launcher.domain.SpotlightCommandId
 import dev.moonmark.launcher.icon.DynamicIconTime
 import dev.moonmark.launcher.icon.LocalDynamicIconTime
+import dev.moonmark.launcher.model.HomeAppsSortMode
+import dev.moonmark.launcher.service.AppUpdateInstallBridge
 import dev.moonmark.launcher.theme.LocalLauncherPalette
 import dev.moonmark.launcher.theme.MoonmarkTheme
 import dev.moonmark.launcher.theme.paletteFor
@@ -392,6 +395,15 @@ private fun LauncherRoot(
         state.showSetupWizard
 
     val dynamicIconTime by viewModel.dynamicIconTimeState.collectAsStateWithLifecycle()
+    val pendingUpdateConfirmIntent by AppUpdateInstallBridge.pendingConfirmIntent.collectAsStateWithLifecycle()
+
+    LaunchedEffect(pendingUpdateConfirmIntent) {
+        val confirmIntent = pendingUpdateConfirmIntent ?: return@LaunchedEffect
+        AppUpdateInstallBridge.consumeConfirmIntent()
+        runCatching { activity.startActivity(confirmIntent) }.onFailure {
+            viewModel.showStatusBanner("UNABLE TO OPEN INSTALLER")
+        }
+    }
 
     CompositionLocalProvider(
         LocalDynamicIconTime provides dynamicIconTime,
@@ -422,6 +434,9 @@ private fun LauncherRoot(
             onCycleTheme = viewModel::cycleTheme,
             onCycleIconStyle = viewModel::cycleIconStyle,
             onToggleLayoutMode = viewModel::toggleHomeLayoutMode,
+            onCycleHomeAppsSortMode = viewModel::cycleHomeAppsSortMode,
+            onInstallUpdate = viewModel::installReadyUpdate,
+            onDismissUpdateBanner = viewModel::dismissUpdateBanner,
             onToggleClockStyle = viewModel::toggleHomeClockStyle,
             onCycleLunarDialFace = viewModel::cycleLunarDialFace,
             onCycleLunarDialComplication = viewModel::cycleLunarDialComplication,
@@ -481,6 +496,8 @@ private fun LauncherRoot(
                 onSelectDisplayContrast = viewModel::setDisplayContrast,
                 onSelectDotGridDensity = viewModel::setDotGridDensity,
                 onSelectHomeLayout = viewModel::setHomeLayoutMode,
+                onSelectHomeAppsSortMode = viewModel::setHomeAppsSortMode,
+                onOpenUsageAccess = viewModel::openUsageAccessSettings,
                 onSelectFrictionMode = viewModel::setFrictionMode,
                 onSelectFrictionLength = viewModel::setFrictionCodeLength,
                 onSelectFrictionCooldown = viewModel::setFrictionCooldownSeconds,
@@ -506,6 +523,10 @@ private fun LauncherRoot(
                 onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
                 onExportBackup = { exportBackupLauncher.launch("moonmark-backup.json") },
                 onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                onToggleAutoUpdate = viewModel::toggleAutoUpdateEnabled,
+                onCheckForUpdate = { viewModel.checkForAppUpdate(manual = true) },
+                onInstallUpdate = viewModel::installReadyUpdate,
+                onOpenUpdateReleasePage = viewModel::openUpdateReleasePage,
                 onToggleLiteMode = {
                     viewModel.updateBooleanSetting(litePerformanceMode = !state.settings.litePerformanceMode)
                 },
@@ -594,7 +615,18 @@ private fun LauncherRoot(
                 state.allApps.filter { it.componentKey !in state.settings.vaultedComponents }
             }
             val byKey = remember(nonVaultedApps) { nonVaultedApps.associateBy { it.componentKey } }
-            val folderApps = activeFolder.componentKeys.mapNotNull { byKey[it] }
+            val invisibleKeys = remember(state.settings.hiddenComponents, state.settings.vaultedComponents) {
+                state.settings.hiddenComponents + state.settings.vaultedComponents
+            }
+            val folderApps = HomeAppsOrderLogic.orderFolderApps(
+                folderKeys = activeFolder.componentKeys,
+                appsByKey = byKey,
+                invisibleKeys = invisibleKeys,
+                sortMode = state.settings.homeAppsSortMode,
+                appLastUsedMs = state.settings.appLastUsedMs,
+                recentAppKeys = state.settings.recentAppKeys,
+                systemLastUsedByPackage = state.systemLastUsedByPackage
+            )
             FolderModalOverlay(
                 folder = activeFolder,
                 folderApps = folderApps,
@@ -685,6 +717,7 @@ private fun LauncherRoot(
                 currentAlias = state.settings.appAliases[targetApp.componentKey].orEmpty(),
                 currentCustomGlyph = state.settings.customAppGlyphs[targetApp.componentKey].orEmpty(),
                 isPinned = targetApp.componentKey in state.settings.pinnedComponents,
+                canReorderPinned = state.settings.homeAppsSortMode == HomeAppsSortMode.MANUAL,
                 isGuarded = targetApp.componentKey in state.settings.guardedComponents,
                 folders = state.settings.folders,
                 shortcuts = state.contextMenuShortcuts,

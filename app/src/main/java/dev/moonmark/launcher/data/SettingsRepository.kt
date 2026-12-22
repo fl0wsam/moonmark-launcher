@@ -20,6 +20,7 @@ import dev.moonmark.launcher.model.AiProviderId
 import dev.moonmark.launcher.model.AiQuotaCodec
 import dev.moonmark.launcher.model.AiServiceConfig
 import dev.moonmark.launcher.model.AppAliasCodec
+import dev.moonmark.launcher.model.AppLastUsedCodec
 import dev.moonmark.launcher.model.BottomDockMode
 import dev.moonmark.launcher.model.CalendarDisplayMode
 import dev.moonmark.launcher.model.ChecklistCodec
@@ -33,6 +34,7 @@ import dev.moonmark.launcher.model.GestureAction
 import dev.moonmark.launcher.model.HabitCodec
 import dev.moonmark.launcher.model.HabitItem
 import dev.moonmark.launcher.model.HabitLogic
+import dev.moonmark.launcher.model.HomeAppsSortMode
 import dev.moonmark.launcher.model.HomeBackdropMode
 import dev.moonmark.launcher.model.HomeClockStyle
 import dev.moonmark.launcher.model.HomeFolder
@@ -223,6 +225,12 @@ class SettingsRepository internal constructor(
         val HOME_CLOCK_STYLE = stringPreferencesKey("home_clock_style")
         val LUNAR_DIAL_FACE = stringPreferencesKey("lunar_dial_face")
         val LUNAR_DIAL_COMPLICATION = stringPreferencesKey("lunar_dial_complication")
+        val HOME_APPS_SORT_MODE = stringPreferencesKey("home_apps_sort_mode")
+        val APP_LAST_USED_RAW = stringPreferencesKey("app_last_used_raw")
+        val AUTO_UPDATE_ENABLED = booleanPreferencesKey("auto_update_enabled")
+        val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
+        val SKIPPED_UPDATE_TAG = stringPreferencesKey("skipped_update_tag")
+        val PENDING_UPDATE_INSTALL = booleanPreferencesKey("pending_update_install")
 
         val RUNTIME_KEYS: Set<Preferences.Key<*>> = setOf(
             HAS_SEEDED,
@@ -244,7 +252,11 @@ class SettingsRepository internal constructor(
             RESISTED_TODAY,
             UNLOCKS_TODAY,
             TOTAL_RESISTED,
-            RECENT_APPS_RAW
+            RECENT_APPS_RAW,
+            APP_LAST_USED_RAW,
+            LAST_UPDATE_CHECK_MS,
+            SKIPPED_UPDATE_TAG,
+            PENDING_UPDATE_INSTALL
         )
 
         val IME_OWNED_KEYS: Set<Preferences.Key<*>> = setOf(
@@ -469,6 +481,7 @@ class SettingsRepository internal constructor(
             dotGridDensity = enumOrDefault(cfg[Keys.DOT_GRID_DENSITY], DotGridDensity.NORMAL),
             customAppGlyphs = AppAliasCodec.decode(cfg[Keys.CUSTOM_APP_GLYPHS].orEmpty()),
             homeLayoutMode = enumOrDefault(cfg[Keys.HOME_LAYOUT], HomeLayoutMode.ESSENTIALS_GRID),
+            homeAppsSortMode = enumOrDefault(cfg[Keys.HOME_APPS_SORT_MODE], HomeAppsSortMode.RECENT_USAGE),
             pinnedComponents = pinned,
             guardedComponents = cfg[Keys.GUARDED_SET].orEmpty(),
             hiddenComponents = cfg[Keys.HIDDEN_SET].orEmpty(),
@@ -578,10 +591,14 @@ class SettingsRepository internal constructor(
             hostedWidgets = parsedHostedWidgets,
             pinnedShortcuts = PinnedShortcutCodec.decode(cfg[Keys.PINNED_SHORTCUTS_RAW].orEmpty()),
             recentAppKeys = recentApps,
+            appLastUsedMs = AppLastUsedCodec.decode(rt[Keys.APP_LAST_USED_RAW].orEmpty()),
             hasCompletedSetupWizard = cfg[Keys.SETUP_WIZARD_DONE] ?: hasSeeded,
             homeClockStyle = enumOrDefault(cfg[Keys.HOME_CLOCK_STYLE], HomeClockStyle.DIGITAL_MATRIX),
             lunarDialFaceMode = enumOrDefault(cfg[Keys.LUNAR_DIAL_FACE], LunarDialFaceMode.INSTRUMENT),
-            lunarDialComplication = enumOrDefault(cfg[Keys.LUNAR_DIAL_COMPLICATION], LunarDialComplication.WEATHER)
+            lunarDialComplication = enumOrDefault(cfg[Keys.LUNAR_DIAL_COMPLICATION], LunarDialComplication.WEATHER),
+            autoUpdateEnabled = cfg[Keys.AUTO_UPDATE_ENABLED] ?: true,
+            lastUpdateCheckMs = rt[Keys.LAST_UPDATE_CHECK_MS] ?: 0L,
+            skippedUpdateTag = rt[Keys.SKIPPED_UPDATE_TAG].orEmpty()
         )
     }
 
@@ -954,6 +971,10 @@ class SettingsRepository internal constructor(
                     .split("\n")
                     .filter { it.isNotBlank() && it != componentKey }
                 prefs[Keys.RECENT_APPS_RAW] = cleanedRecents.joinToString("\n")
+                val cleanedLastUsed = AppLastUsedCodec.decode(prefs[Keys.APP_LAST_USED_RAW].orEmpty())
+                    .toMutableMap()
+                cleanedLastUsed.remove(componentKey)
+                prefs[Keys.APP_LAST_USED_RAW] = AppLastUsedCodec.encode(cleanedLastUsed)
             }
         }
     }
@@ -1100,6 +1121,7 @@ class SettingsRepository internal constructor(
             prefs[Keys.DISPLAY_CONTRAST] = restored.displayContrast.name
             prefs[Keys.DOT_GRID_DENSITY] = restored.dotGridDensity.name
             prefs[Keys.HOME_LAYOUT] = restored.homeLayoutMode.name
+            prefs[Keys.HOME_APPS_SORT_MODE] = restored.homeAppsSortMode.name
             prefs[Keys.PINNED_ORDERED] = restored.pinnedComponents.joinToString("\n")
             prefs[Keys.GUARDED_SET] = restored.guardedComponents
             prefs[Keys.HIDDEN_SET] = restored.hiddenComponents
@@ -1171,6 +1193,7 @@ class SettingsRepository internal constructor(
             prefs[Keys.HOME_CLOCK_STYLE] = restored.homeClockStyle.name
             prefs[Keys.LUNAR_DIAL_FACE] = restored.lunarDialFaceMode.name
             prefs[Keys.LUNAR_DIAL_COMPLICATION] = restored.lunarDialComplication.name
+            prefs[Keys.AUTO_UPDATE_ENABLED] = restored.autoUpdateEnabled
             prefs[Keys.SETUP_WIZARD_DONE] = true
         }
         imeStore.edit { prefs ->
@@ -1607,7 +1630,10 @@ class SettingsRepository internal constructor(
         }
     }
 
-    suspend fun recordRecentAppLaunch(componentKey: String) {
+    suspend fun recordRecentAppLaunch(
+        componentKey: String,
+        timestampMs: Long = System.currentTimeMillis()
+    ) {
         if (componentKey.isBlank()) return
         ensureMigrated()
         runtimeStore.edit { prefs ->
@@ -1615,7 +1641,50 @@ class SettingsRepository internal constructor(
                 .split("\n").filter { it.isNotBlank() && it != componentKey }
             val next = (listOf(componentKey) + current).take(12)
             prefs[Keys.RECENT_APPS_RAW] = next.joinToString("\n")
+
+            val lastUsed = AppLastUsedCodec.decode(prefs[Keys.APP_LAST_USED_RAW].orEmpty())
+                .toMutableMap()
+            val safeTs = timestampMs.coerceAtLeast((lastUsed[componentKey] ?: 0L) + 1L)
+            lastUsed[componentKey] = safeTs
+            prefs[Keys.APP_LAST_USED_RAW] = AppLastUsedCodec.encode(lastUsed)
         }
+    }
+
+    suspend fun setHomeAppsSortMode(mode: HomeAppsSortMode) {
+        ensureMigrated()
+        configStore.edit { it[Keys.HOME_APPS_SORT_MODE] = mode.name }
+    }
+
+    suspend fun setAutoUpdateEnabled(enabled: Boolean) {
+        ensureMigrated()
+        configStore.edit { it[Keys.AUTO_UPDATE_ENABLED] = enabled }
+    }
+
+    suspend fun recordUpdateCheck(timestampMs: Long) {
+        ensureMigrated()
+        runtimeStore.edit { it[Keys.LAST_UPDATE_CHECK_MS] = timestampMs }
+    }
+
+    suspend fun setSkippedUpdateTag(tag: String) {
+        ensureMigrated()
+        runtimeStore.edit { it[Keys.SKIPPED_UPDATE_TAG] = tag.trim() }
+    }
+
+    suspend fun setPendingUpdateInstall(pending: Boolean) {
+        ensureMigrated()
+        runtimeStore.edit { it[Keys.PENDING_UPDATE_INSTALL] = pending }
+    }
+
+    suspend fun consumePendingUpdateInstall(): Boolean {
+        ensureMigrated()
+        var wasPending = false
+        runtimeStore.edit { prefs ->
+            wasPending = prefs[Keys.PENDING_UPDATE_INSTALL] == true
+            if (wasPending) {
+                prefs[Keys.PENDING_UPDATE_INSTALL] = false
+            }
+        }
+        return wasPending
     }
 
     suspend fun addHostedWidgetSlot(slot: HostedWidgetSlot): List<Int> {

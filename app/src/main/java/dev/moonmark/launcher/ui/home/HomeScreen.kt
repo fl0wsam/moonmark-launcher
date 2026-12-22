@@ -58,12 +58,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.moonmark.launcher.domain.ActiveScheduleProfile
 import dev.moonmark.launcher.domain.BreakTrackerLogic
 import dev.moonmark.launcher.domain.FrictionGateLogic
+import dev.moonmark.launcher.domain.HomeAppsOrderLogic
 import dev.moonmark.launcher.domain.TabletLayoutLogic
 import dev.moonmark.launcher.icon.AppIconCache
 import dev.moonmark.launcher.model.AppEntry
+import dev.moonmark.launcher.model.AppUpdateSnapshot
+import dev.moonmark.launcher.model.AppUpdateStatus
 import dev.moonmark.launcher.model.BottomDockMode
 import dev.moonmark.launcher.model.FrictionMode
 import dev.moonmark.launcher.model.GestureAction
+import dev.moonmark.launcher.model.HomeAppsSortMode
 import dev.moonmark.launcher.model.HomeBackdropMode
 import dev.moonmark.launcher.model.HomeClockStyle
 import dev.moonmark.launcher.model.HomeLayoutMode
@@ -110,6 +114,9 @@ fun HomeScreen(
     onCycleTheme: () -> Unit,
     onCycleIconStyle: () -> Unit,
     onToggleLayoutMode: () -> Unit,
+    onCycleHomeAppsSortMode: () -> Unit = {},
+    onInstallUpdate: () -> Unit = {},
+    onDismissUpdateBanner: () -> Unit = {},
     onToggleClockStyle: () -> Unit = {},
     onCycleLunarDialFace: () -> Unit = {},
     onCycleLunarDialComplication: () -> Unit = {},
@@ -281,6 +288,20 @@ fun HomeScreen(
                 Spacer(modifier = Modifier.height(6.dp))
             }
 
+            if (state.appUpdate.showHomeBanner) {
+                HomeUpdateBanner(
+                    update = state.appUpdate,
+                    hapticsEnabled = settings.hapticsEnabled,
+                    onInstallUpdate = onInstallUpdate,
+                    onDismiss = onDismissUpdateBanner,
+                    modifier = Modifier
+                        .widthIn(max = layout.maxHomeContentWidthDp.dp)
+                        .fillMaxWidth()
+                        .padding(horizontal = layout.horizontalPaddingDp.dp)
+                        .padding(bottom = 8.dp)
+                )
+            }
+
             if (layout.isTwoPaneHome) {
                 // 8-inch+ Tablet Landscape: Side-by-side Split Dashboard (Widgets Left // Essentials Right)
                 Row(
@@ -355,6 +376,7 @@ fun HomeScreen(
                             onCreateFolder = onCreateFolder,
                             onToggleLayout = onToggleLayoutMode,
                             onCycleIconStyle = onCycleIconStyle,
+                            onCycleHomeAppsSortMode = onCycleHomeAppsSortMode,
                             onOpenDrawer = { onOpenDrawer(false) }
                         )
                         Spacer(modifier = Modifier.height(6.dp))
@@ -425,6 +447,7 @@ fun HomeScreen(
                         onCreateFolder = onCreateFolder,
                         onToggleLayout = onToggleLayoutMode,
                         onCycleIconStyle = onCycleIconStyle,
+                        onCycleHomeAppsSortMode = onCycleHomeAppsSortMode,
                         onOpenDrawer = { onOpenDrawer(false) }
                     )
 
@@ -543,6 +566,108 @@ private fun TopStatusStrip(
                 onClick = onOpenSettings,
                 compact = true,
                 hapticsEnabled = hapticsEnabled
+            )
+        }
+    }
+}
+
+@Composable
+private fun HomeUpdateBanner(
+    update: AppUpdateSnapshot,
+    hapticsEnabled: Boolean,
+    onInstallUpdate: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalLauncherPalette.current
+    val release = update.latestRelease ?: return
+    val versionTag = release.tagName.uppercase()
+
+    MonoCard(
+        modifier = modifier,
+        emphasized = true,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            DotStatusIndicator(active = true, size = 7.dp)
+            Column(modifier = Modifier.weight(1f)) {
+                val headline = when (update.status) {
+                    AppUpdateStatus.DOWNLOADING -> {
+                        val pct = (update.downloadProgress * 100f).roundToInt()
+                        if (update.totalBytes > 0L) "UPDATING $versionTag // $pct%"
+                        else "DOWNLOADING $versionTag..."
+                    }
+                    AppUpdateStatus.VERIFYING -> "VERIFYING $versionTag // SHA-256"
+                    AppUpdateStatus.NEEDS_INSTALL_PERMISSION -> "UPDATE READY // $versionTag"
+                    AppUpdateStatus.INSTALLING -> "INSTALLING $versionTag..."
+                    else -> "UPDATE READY // $versionTag"
+                }
+                Text(
+                    text = headline,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = palette.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val subline = when (update.status) {
+                    AppUpdateStatus.DOWNLOADING -> "FETCHING VERIFIED APK FROM GITHUB"
+                    AppUpdateStatus.VERIFYING -> "CHECKING INTEGRITY & SIGNATURE"
+                    AppUpdateStatus.NEEDS_INSTALL_PERMISSION -> "ALLOW INSTALL UNKNOWN APPS TO APPLY"
+                    AppUpdateStatus.INSTALLING -> "APPLYING PACKAGE UPDATE..."
+                    else -> "VERIFIED FROM GITHUB // TAP TO UPDATE"
+                }
+                Text(
+                    text = subline,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.inkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            when (update.status) {
+                AppUpdateStatus.READY_TO_INSTALL -> {
+                    MonoHardwareKey(
+                        label = "UPDATE",
+                        onClick = onInstallUpdate,
+                        accent = true,
+                        compact = true,
+                        hapticsEnabled = hapticsEnabled
+                    )
+                    MonoHardwareKey(
+                        label = "X",
+                        onClick = onDismiss,
+                        compact = true,
+                        hapticsEnabled = hapticsEnabled
+                    )
+                }
+                AppUpdateStatus.NEEDS_INSTALL_PERMISSION -> {
+                    MonoHardwareKey(
+                        label = "ALLOW",
+                        onClick = onInstallUpdate,
+                        accent = true,
+                        compact = true,
+                        hapticsEnabled = hapticsEnabled
+                    )
+                    MonoHardwareKey(
+                        label = "X",
+                        onClick = onDismiss,
+                        compact = true,
+                        hapticsEnabled = hapticsEnabled
+                    )
+                }
+                else -> Unit
+            }
+        }
+        if (update.status == AppUpdateStatus.DOWNLOADING || update.status == AppUpdateStatus.VERIFYING) {
+            Spacer(modifier = Modifier.height(6.dp))
+            PixelProgressBar(
+                progress = if (update.status == AppUpdateStatus.VERIFYING) 1f else update.downloadProgress,
+                segments = 16,
+                accentFill = true
             )
         }
     }
@@ -810,6 +935,7 @@ private fun EssentialsDeck(
     onCreateFolder: () -> Unit,
     onToggleLayout: () -> Unit,
     onCycleIconStyle: () -> Unit,
+    onCycleHomeAppsSortMode: () -> Unit = {},
     onOpenDrawer: () -> Unit
 ) {
     val palette = LocalLauncherPalette.current
@@ -817,9 +943,12 @@ private fun EssentialsDeck(
     val haptics = LocalHapticFeedback.current
     val focusLockActive = state.isFocusLockActive
     val unreadCounts = state.notifications.countsByPackage
-    var reorderMode by remember { mutableStateOf(false) }
+    var reorderMode by remember(settings.homeAppsSortMode) { mutableStateOf(false) }
 
     val appsByKey = remember(state.allApps) { state.allApps.associateBy { it.componentKey } }
+    val invisibleKeys = remember(settings.hiddenComponents, settings.vaultedComponents) {
+        settings.hiddenComponents + settings.vaultedComponents
+    }
     val enlargedFolders = remember(settings.folders) { settings.folders.filter { it.isEnlarged } }
     val compactFolders = remember(settings.folders) { settings.folders.filterNot { it.isEnlarged } }
 
@@ -832,16 +961,37 @@ private fun EssentialsDeck(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "ESSENTIALS [${state.pinnedApps.size}/${settings.maxPinnedEssentials}]",
-                style = MaterialTheme.typography.labelMedium,
-                color = palette.inkMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
                     .weight(1f)
                     .padding(end = 6.dp)
-            )
+            ) {
+                val deckTitle = if (settings.homeAppsSortMode == HomeAppsSortMode.ALL_RECENT) {
+                    "RECENT [${state.pinnedApps.size}/${settings.maxPinnedEssentials}]"
+                } else {
+                    "ESSENTIALS [${state.pinnedApps.size}/${settings.maxPinnedEssentials}]"
+                }
+                Text(
+                    text = deckTitle,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.inkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (settings.homeAppsSortMode == HomeAppsSortMode.MANUAL && state.pinnedApps.size > 1) {
+                    Text(
+                        text = if (reorderMode) "[DONE]" else "[ORD]",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.accentText,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable { reorderMode = !reorderMode }
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
+                }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 MonoHardwareKey(
                     label = "+FLD",
@@ -849,15 +999,14 @@ private fun EssentialsDeck(
                     compact = true,
                     hapticsEnabled = settings.hapticsEnabled
                 )
-                if (state.pinnedApps.size > 1) {
-                    MonoHardwareKey(
-                        label = if (reorderMode) "DONE" else "ORD",
-                        onClick = { reorderMode = !reorderMode },
-                        filled = reorderMode,
-                        compact = true,
-                        hapticsEnabled = settings.hapticsEnabled
-                    )
-                }
+                MonoHardwareKey(
+                    label = settings.homeAppsSortMode.shortCode,
+                    onClick = onCycleHomeAppsSortMode,
+                    filled = settings.homeAppsSortMode == HomeAppsSortMode.RECENT_USAGE,
+                    accent = settings.homeAppsSortMode == HomeAppsSortMode.ALL_RECENT,
+                    compact = true,
+                    hapticsEnabled = settings.hapticsEnabled
+                )
                 MonoHardwareKey(
                     label = settings.iconStyle.shortCode,
                     onClick = onCycleIconStyle,
@@ -886,7 +1035,15 @@ private fun EssentialsDeck(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         pair.forEach { folder ->
-                            val folderApps = folder.componentKeys.mapNotNull { appsByKey[it] }
+                            val folderApps = HomeAppsOrderLogic.orderFolderApps(
+                                folderKeys = folder.componentKeys,
+                                appsByKey = appsByKey,
+                                invisibleKeys = invisibleKeys,
+                                sortMode = settings.homeAppsSortMode,
+                                appLastUsedMs = settings.appLastUsedMs,
+                                recentAppKeys = settings.recentAppKeys,
+                                systemLastUsedByPackage = state.systemLastUsedByPackage
+                            )
                             EnlargedFolderCard(
                                 folder = folder,
                                 apps = folderApps,
@@ -919,7 +1076,15 @@ private fun EssentialsDeck(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         rowFolders.forEach { folder ->
-                            val folderApps = folder.componentKeys.mapNotNull { appsByKey[it] }
+                            val folderApps = HomeAppsOrderLogic.orderFolderApps(
+                                folderKeys = folder.componentKeys,
+                                appsByKey = appsByKey,
+                                invisibleKeys = invisibleKeys,
+                                sortMode = settings.homeAppsSortMode,
+                                appLastUsedMs = settings.appLastUsedMs,
+                                recentAppKeys = settings.recentAppKeys,
+                                systemLastUsedByPackage = state.systemLastUsedByPackage
+                            )
                             val unread = if (settings.showNotificationDots) {
                                 folderApps.sumOf { unreadCounts[it.packageName] ?: 0 }
                             } else {

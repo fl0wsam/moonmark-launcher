@@ -12,6 +12,7 @@ import dev.moonmark.launcher.model.DotGridDensity
 import dev.moonmark.launcher.model.FrictionMode
 import dev.moonmark.launcher.model.GestureAction
 import dev.moonmark.launcher.model.HabitCodec
+import dev.moonmark.launcher.model.HomeAppsSortMode
 import dev.moonmark.launcher.model.HomeClockStyle
 import dev.moonmark.launcher.model.HomeFolderCodec
 import dev.moonmark.launcher.model.HomeBackdropMode
@@ -50,6 +51,7 @@ object LauncherBackupCodec {
             "displayContrast" to quote(settings.displayContrast.name),
             "dotGridDensity" to quote(settings.dotGridDensity.name),
             "homeLayoutMode" to quote(settings.homeLayoutMode.name),
+            "homeAppsSortMode" to quote(settings.homeAppsSortMode.name),
             "pinnedComponents" to quote(settings.pinnedComponents.joinToString("\n")),
             "guardedComponents" to quote(settings.guardedComponents.sorted().joinToString("\n")),
             "hiddenComponents" to quote(settings.hiddenComponents.sorted().joinToString("\n")),
@@ -129,7 +131,8 @@ object LauncherBackupCodec {
             "pinnedShortcuts" to quote(PinnedShortcutCodec.encode(settings.pinnedShortcuts)),
             "homeClockStyle" to quote(settings.homeClockStyle.name),
             "lunarDialFaceMode" to quote(settings.lunarDialFaceMode.name),
-            "lunarDialComplication" to quote(settings.lunarDialComplication.name)
+            "lunarDialComplication" to quote(settings.lunarDialComplication.name),
+            "autoUpdateEnabled" to settings.autoUpdateEnabled.toString()
         )
         return buildString {
             appendLine("{")
@@ -232,6 +235,7 @@ object LauncherBackupCodec {
                 displayContrast = enumOrDefault(fields["displayContrast"] as? String, base.displayContrast),
                 dotGridDensity = enumOrDefault(fields["dotGridDensity"] as? String, base.dotGridDensity),
                 homeLayoutMode = enumOrDefault(fields["homeLayoutMode"] as? String, base.homeLayoutMode),
+                homeAppsSortMode = enumOrDefault(fields["homeAppsSortMode"] as? String, base.homeAppsSortMode),
                 pinnedComponents = pinned,
                 guardedComponents = guarded,
                 hiddenComponents = hidden,
@@ -312,6 +316,7 @@ object LauncherBackupCodec {
                 homeClockStyle = enumOrDefault(fields["homeClockStyle"] as? String, base.homeClockStyle),
                 lunarDialFaceMode = enumOrDefault(fields["lunarDialFaceMode"] as? String, base.lunarDialFaceMode),
                 lunarDialComplication = enumOrDefault(fields["lunarDialComplication"] as? String, base.lunarDialComplication),
+                autoUpdateEnabled = bool("autoUpdateEnabled", base.autoUpdateEnabled),
                 hasCompletedSetupWizard = true,
                 hasSeededDefaults = true
             )

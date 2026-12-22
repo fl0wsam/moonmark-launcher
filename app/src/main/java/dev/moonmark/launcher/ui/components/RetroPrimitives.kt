@@ -239,6 +239,9 @@ private fun defaultHardwareKeyDescription(label: String): String? = when (label.
     "::" -> "Settings"
     "CFG" -> "Settings"
     "ORD" -> "Reorder essentials"
+    "REC" -> "Sort home apps by recent usage"
+    "ALL" -> "Show all recently used apps"
+    "PIN" -> "Manual home apps order"
     "+FLD" -> "Create folder"
     "^" -> "Move up"
     "v" -> "Move down"
@@ -584,6 +587,7 @@ fun AppContextMenuDialog(
     currentAlias: String,
     currentCustomGlyph: String,
     isPinned: Boolean,
+    canReorderPinned: Boolean = true,
     isGuarded: Boolean,
     folders: List<HomeFolder>,
     shortcuts: List<AppShortcutItem> = emptyList(),
@@ -690,7 +694,7 @@ fun AppContextMenuDialog(
                     hapticsEnabled = hapticsEnabled
                 )
 
-                if (isPinned) {
+                if (isPinned && canReorderPinned) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)

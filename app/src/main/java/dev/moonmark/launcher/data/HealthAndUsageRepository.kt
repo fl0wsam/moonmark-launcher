@@ -267,4 +267,43 @@ class HealthAndUsageRepository(
             hasUsagePermission = true
         )
     }
+
+    /**
+     * Queries Android's [UsageStatsManager] for the most recent foreground usage timestamp per
+     * package when Usage Access has been granted. Returns an empty map with zero overhead otherwise.
+     */
+    suspend fun loadPackageLastUsedMs(lookbackDays: Long = 14L): Map<String, Long> =
+        withContext(Dispatchers.IO) {
+            if (!hasUsageStatsPermission()) return@withContext emptyMap()
+            val usageManager = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
+                ?: return@withContext emptyMap()
+            val nowMs = System.currentTimeMillis()
+            val startMs = (nowMs - lookbackDays.coerceIn(1L, 30L) * 24L * 60L * 60L * 1000L)
+                .coerceAtLeast(0L)
+            val maxValidTs = nowMs + 60_000L
+            val ownPkg = context.packageName
+            val result = HashMap<String, Long>(64)
+            runCatching {
+                val stats = usageManager.queryUsageStats(
+                    UsageStatsManager.INTERVAL_BEST,
+                    startMs,
+                    nowMs
+                ).orEmpty()
+                for (stat in stats) {
+                    val pkg = stat.packageName ?: continue
+                    if (pkg == ownPkg) continue
+                    val rawTs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        maxOf(stat.lastTimeUsed, stat.lastTimeVisible)
+                    } else {
+                        stat.lastTimeUsed
+                    }
+                    if (rawTs <= 0L || rawTs > maxValidTs) continue
+                    val prev = result[pkg] ?: 0L
+                    if (rawTs > prev) {
+                        result[pkg] = rawTs
+                    }
+                }
+            }
+            result
+        }
 }

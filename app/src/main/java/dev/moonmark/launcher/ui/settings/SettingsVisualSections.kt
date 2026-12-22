@@ -29,6 +29,7 @@ import dev.moonmark.launcher.model.BottomDockMode
 import dev.moonmark.launcher.model.CalendarDisplayMode
 import dev.moonmark.launcher.model.DisplayContrastPreset
 import dev.moonmark.launcher.model.DotGridDensity
+import dev.moonmark.launcher.model.HomeAppsSortMode
 import dev.moonmark.launcher.model.HomeClockStyle
 import dev.moonmark.launcher.model.HomeLayoutMode
 import dev.moonmark.launcher.model.LauncherIconStyle
@@ -316,6 +317,8 @@ internal fun IconAndDisplaySectionCard(
     onSelectCalendarDisplayMode: (CalendarDisplayMode) -> Unit,
     onSelectBottomDockMode: (BottomDockMode) -> Unit,
     onSelectHomeLayout: (HomeLayoutMode) -> Unit,
+    onSelectHomeAppsSortMode: (HomeAppsSortMode) -> Unit = {},
+    onOpenUsageAccess: () -> Unit = {},
     onToggleLiteMode: () -> Unit,
     onToggleSetting: (
         use24HourClock: Boolean?,
@@ -555,6 +558,45 @@ internal fun IconAndDisplaySectionCard(
                     modifier = Modifier.weight(1f)
                 )
             }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+            text = "HOME APPS ORDER",
+            style = MaterialTheme.typography.labelMedium,
+            color = palette.inkMuted
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            HomeAppsSortMode.entries.forEach { sortMode ->
+                MonoHardwareKey(
+                    label = sortMode.shortCode,
+                    onClick = { onSelectHomeAppsSortMode(sortMode) },
+                    filled = settings.homeAppsSortMode == sortMode,
+                    compact = true,
+                    hapticsEnabled = settings.hapticsEnabled,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = "${settings.homeAppsSortMode.displayName}: ${settings.homeAppsSortMode.description.uppercase()}",
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.inkMuted
+        )
+        if (settings.homeAppsSortMode != HomeAppsSortMode.MANUAL && !state.healthUsage.hasUsagePermission) {
+            Spacer(modifier = Modifier.height(6.dp))
+            MonoHardwareKey(
+                label = "OPTIONAL: SYNC EXTERNAL APP USAGE (GRANT)",
+                onClick = onOpenUsageAccess,
+                compact = true,
+                hapticsEnabled = settings.hapticsEnabled,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
 
         Spacer(modifier = Modifier.height(12.dp))

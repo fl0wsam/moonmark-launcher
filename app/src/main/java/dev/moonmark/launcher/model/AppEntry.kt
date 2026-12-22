@@ -93,6 +93,28 @@ enum class HomeLayoutMode(val displayName: String, val shortCode: String) {
     ESSENTIALS_LIST("INDEXED LIST", "LIST")
 }
 
+enum class HomeAppsSortMode(
+    val displayName: String,
+    val shortCode: String,
+    val description: String
+) {
+    RECENT_USAGE(
+        displayName = "RECENT USAGE",
+        shortCode = "REC",
+        description = "Pinned Home apps sorted with most recently used first"
+    ),
+    ALL_RECENT(
+        displayName = "ALL RECENT APPS",
+        shortCode = "ALL",
+        description = "All recently used apps automatically rise to the top of Home"
+    ),
+    MANUAL(
+        displayName = "MANUAL ORDER",
+        shortCode = "PIN",
+        description = "Keep custom drag-and-drop Essentials order"
+    )
+}
+
 enum class FrictionMode(val displayName: String, val description: String) {
     NON_ESSENTIALS(
         displayName = "NON-ESSENTIALS",

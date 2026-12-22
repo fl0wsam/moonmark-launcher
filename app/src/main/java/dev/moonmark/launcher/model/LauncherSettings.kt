@@ -18,6 +18,7 @@ data class LauncherSettings(
     val dotGridDensity: DotGridDensity = DotGridDensity.NORMAL,
     val customAppGlyphs: Map<String, String> = emptyMap(),
     val homeLayoutMode: HomeLayoutMode = HomeLayoutMode.ESSENTIALS_GRID,
+    val homeAppsSortMode: HomeAppsSortMode = HomeAppsSortMode.RECENT_USAGE,
     val pinnedComponents: List<String> = emptyList(),
     val guardedComponents: Set<String> = emptySet(),
     val hiddenComponents: Set<String> = emptySet(),
@@ -114,11 +115,16 @@ data class LauncherSettings(
     val hostedWidgets: List<HostedWidgetSlot> = emptyList(),
     val pinnedShortcuts: List<PinnedShortcutEntry> = emptyList(),
     val recentAppKeys: List<String> = emptyList(),
+    val appLastUsedMs: Map<String, Long> = emptyMap(),
     val hasCompletedSetupWizard: Boolean = false,
     // Lunar Orbital Dial & Flight Deck Edition
     val homeClockStyle: HomeClockStyle = HomeClockStyle.DIGITAL_MATRIX,
     val lunarDialFaceMode: LunarDialFaceMode = LunarDialFaceMode.INSTRUMENT,
-    val lunarDialComplication: LunarDialComplication = LunarDialComplication.WEATHER
+    val lunarDialComplication: LunarDialComplication = LunarDialComplication.WEATHER,
+    // GitHub Self-Updater
+    val autoUpdateEnabled: Boolean = true,
+    val lastUpdateCheckMs: Long = 0L,
+    val skippedUpdateTag: String = ""
 ) {
     /**
      * Dynamic essentials cap: 20 when Widget Bay is active,

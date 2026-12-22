@@ -52,6 +52,7 @@ import dev.moonmark.launcher.model.DisplayContrastPreset
 import dev.moonmark.launcher.model.DotGridDensity
 import dev.moonmark.launcher.model.FrictionMode
 import dev.moonmark.launcher.model.GestureAction
+import dev.moonmark.launcher.model.HomeAppsSortMode
 import dev.moonmark.launcher.model.HomeBackdropMode
 import dev.moonmark.launcher.model.HomeClockStyle
 import dev.moonmark.launcher.model.HomeLayoutMode
@@ -109,7 +110,7 @@ private enum class SettingsSectionId(
     ICONS_DISPLAY(
         chipLabel = "05 ICON",
         headerTitle = "05 // ICON ENGINE, DISPLAY & AUDIO",
-        keywords = "icon monochrome pixel 1-bit glyph pack dynamic calendar shamsi jalali dock columns contrast density grid 24h haptics sound audio notification dots lite tablet ram"
+        keywords = "icon monochrome pixel 1-bit glyph pack dynamic calendar shamsi jalali dock columns contrast density grid 24h haptics sound audio notification dots lite tablet ram sort order recent usage manual"
     ),
     FRICTION_DETOX(
         chipLabel = "06 DETOX",
@@ -133,8 +134,8 @@ private enum class SettingsSectionId(
     ),
     BACKUP(
         chipLabel = "10 SYS",
-        headerTitle = "10 // BACKUP, RESTORE & ABOUT",
-        keywords = "backup export import json restore version about fonts license"
+        headerTitle = "10 // UPDATES, BACKUP & ABOUT",
+        keywords = "update auto github release apk download backup export import json restore version about fonts license"
     )
 }
 
@@ -153,6 +154,8 @@ fun SettingsScreen(
     onSelectDisplayContrast: (DisplayContrastPreset) -> Unit,
     onSelectDotGridDensity: (DotGridDensity) -> Unit,
     onSelectHomeLayout: (HomeLayoutMode) -> Unit,
+    onSelectHomeAppsSortMode: (HomeAppsSortMode) -> Unit = {},
+    onOpenUsageAccess: () -> Unit = {},
     onSelectFrictionMode: (FrictionMode) -> Unit,
     onSelectFrictionLength: (Int) -> Unit,
     onSelectFrictionCooldown: (Int) -> Unit,
@@ -172,6 +175,10 @@ fun SettingsScreen(
     onOpenAccessibilitySettings: () -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
+    onToggleAutoUpdate: () -> Unit = {},
+    onCheckForUpdate: () -> Unit = {},
+    onInstallUpdate: () -> Unit = {},
+    onOpenUpdateReleasePage: () -> Unit = {},
     onToggleLiteMode: () -> Unit = {},
     onSelectWallpaperStyle: (WallpaperStyle) -> Unit = {},
     onSelectHomeBackdropMode: (HomeBackdropMode) -> Unit = {},
@@ -505,6 +512,8 @@ fun SettingsScreen(
                                     onSelectCalendarDisplayMode = onSelectCalendarDisplayMode,
                                     onSelectBottomDockMode = onSelectBottomDockMode,
                                     onSelectHomeLayout = onSelectHomeLayout,
+                                    onSelectHomeAppsSortMode = onSelectHomeAppsSortMode,
+                                    onOpenUsageAccess = onOpenUsageAccess,
                                     onToggleLiteMode = onToggleLiteMode,
                                     onToggleSetting = onToggleSetting
                                 )
@@ -561,7 +570,11 @@ fun SettingsScreen(
                                     onUnhideApp = onUnhideApp
                                 )
                                 SettingsSectionId.BACKUP -> BackupAboutSectionCard(
-                                    hapticsEnabled = settings.hapticsEnabled,
+                                    state = state,
+                                    onToggleAutoUpdate = onToggleAutoUpdate,
+                                    onCheckForUpdate = onCheckForUpdate,
+                                    onInstallUpdate = onInstallUpdate,
+                                    onOpenReleaseNotes = onOpenUpdateReleasePage,
                                     onExportBackup = onExportBackup,
                                     onImportBackup = onImportBackup
                                 )

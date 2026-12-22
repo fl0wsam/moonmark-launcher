@@ -8,10 +8,11 @@ All launcher configuration (theme, widgets, folders, habits, checklist items, sh
 
 ## Optional Network Requests
 
-Moonmark makes outbound **HTTPS-only** requests strictly when you use two opt-in widget features:
+Moonmark makes outbound **HTTPS-only** requests strictly for three user-controllable features:
 
-1. **Weather Widget (`INTERNET`):** Queries [Open-Meteo](https://open-meteo.com/) for forecast and city-search results using only the city/coordinates you select. No device identifiers or GPS coordinates are collected.
-2. **AI Quota Sync (optional user URL):** Only fetches a JSON document if you manually configure a custom `https://` sync URL inside the AI Quota widget.
+1. **GitHub Releases Auto-Update (`INTERNET`):** Periodically checks `https://api.github.com/repos/fl0wsam/moonmark-launcher/releases/latest` for newer versions, verifies the downloaded APK's SHA-256 checksum and package identity against `github.com` / `githubusercontent.com`, and installs via Android's `PackageInstaller`. Can be toggled off in Settings (`10 // UPDATES, BACKUP & ABOUT`).
+2. **Weather Widget (`INTERNET`):** Queries [Open-Meteo](https://open-meteo.com/) for forecast and city-search results using only the city/coordinates you select. No device identifiers or GPS coordinates are collected.
+3. **AI Quota Sync (optional user URL):** Only fetches a JSON document if you manually configure a custom `https://` sync URL inside the AI Quota widget.
 
 ## Android Permissions & Local-Only Use
 
@@ -19,6 +20,7 @@ Moonmark makes outbound **HTTPS-only** requests strictly when you use two opt-in
 |---|---|---|
 | `QUERY_ALL_PACKAGES` | Required by Android home launchers to list, search, categorize, and launch installed apps (including Work Profile apps). | Never |
 | `REQUEST_DELETE_PACKAGES` | Lets you uninstall apps from the long-press context menu. | Never |
+| `REQUEST_INSTALL_PACKAGES` / `UPDATE_PACKAGES_WITHOUT_USER_ACTION` | Lets Moonmark install verified APK updates fetched directly from its official GitHub Releases. | Never |
 | `BIND_NOTIFICATION_LISTENER_SERVICE` (opt-in) | Powers unread notification dots, the Quiet Notification Digest, and Media Deck playback controls locally on-device. Vaulted apps and `VISIBILITY_SECRET` notifications are filtered out. | Never |
 | `BIND_ACCESSIBILITY_SERVICE` (opt-in) | Used solely for double-tap Lock Screen (`GLOBAL_ACTION_LOCK_SCREEN`) and Notification Shade expansion (`GLOBAL_ACTION_NOTIFICATIONS`). `canRetrieveWindowContent` is `false` — screen contents are never read. | Never |
 | `PACKAGE_USAGE_STATS` (opt-in) | Computes local daily screen time and optional AI app rolling-window estimates via Android's `UsageEvents` API. | Never |

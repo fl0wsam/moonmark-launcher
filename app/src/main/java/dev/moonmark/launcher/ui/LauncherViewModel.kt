@@ -13,10 +13,12 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
+import dev.moonmark.launcher.BuildConfig
 import dev.moonmark.launcher.domain.VaultPinSecurity
 import dev.moonmark.launcher.audio.RetroSoundEngine
 import dev.moonmark.launcher.data.AiQuotaRepository
 import dev.moonmark.launcher.data.AppRepository
+import dev.moonmark.launcher.data.AppUpdateRepository
 import dev.moonmark.launcher.data.CalendarRepository
 import dev.moonmark.launcher.data.CompassRepository
 import dev.moonmark.launcher.data.ContactSearchRepository
@@ -37,6 +39,8 @@ import dev.moonmark.launcher.domain.EffectiveDetoxPolicy
 import dev.moonmark.launcher.domain.FocusScheduleLogic
 import dev.moonmark.launcher.domain.FrictionEvaluation
 import dev.moonmark.launcher.domain.FrictionGateLogic
+import dev.moonmark.launcher.domain.GitHubUpdateLogic
+import dev.moonmark.launcher.domain.HomeAppsOrderLogic
 import dev.moonmark.launcher.domain.SpotlightCommandId
 import dev.moonmark.launcher.domain.SpotlightCommandMatch
 import dev.moonmark.launcher.icon.AppIconCache
@@ -49,7 +53,10 @@ import dev.moonmark.launcher.model.AiQuotaSnapshot
 import dev.moonmark.launcher.model.AiServiceConfig
 import dev.moonmark.launcher.model.AppEntry
 import dev.moonmark.launcher.model.AppShortcutItem
+import dev.moonmark.launcher.model.AppUpdateSnapshot
+import dev.moonmark.launcher.model.AppUpdateStatus
 import dev.moonmark.launcher.model.BottomDockMode
+import dev.moonmark.launcher.model.GitHubReleaseInfo
 import dev.moonmark.launcher.model.CalendarDisplayMode
 import dev.moonmark.launcher.model.ChecklistItem
 import dev.moonmark.launcher.model.LunarDialComplication
@@ -65,6 +72,7 @@ import dev.moonmark.launcher.model.GestureAction
 import dev.moonmark.launcher.model.HabitItem
 import dev.moonmark.launcher.model.HardwareControlSnapshot
 import dev.moonmark.launcher.model.HealthUsageSnapshot
+import dev.moonmark.launcher.model.HomeAppsSortMode
 import dev.moonmark.launcher.model.HomeBackdropMode
 import dev.moonmark.launcher.model.HomeClockStyle
 import dev.moonmark.launcher.model.HomeFolder
@@ -86,6 +94,7 @@ import dev.moonmark.launcher.model.WidgetHeightSize
 import dev.moonmark.launcher.wallpaper.StaticWallpaperApplier
 import dev.moonmark.launcher.wallpaper.WallpaperRenderConfig
 import dev.moonmark.launcher.service.AiQuotaNotificationBridge
+import dev.moonmark.launcher.service.AppUpdateInstallBridge
 import dev.moonmark.launcher.service.DetoxReminderScheduler
 import dev.moonmark.launcher.service.MediaPlaybackSnapshot
 import dev.moonmark.launcher.service.MoonmarkAccessibilityService
@@ -94,6 +103,7 @@ import dev.moonmark.launcher.service.NotificationDigestSnapshot
 import dev.moonmark.launcher.theme.LauncherThemeId
 import dev.moonmark.launcher.theme.PixelFontChoice
 import dev.moonmark.launcher.ui.vault.VaultUiMode
+import java.io.File
 import java.time.LocalTime
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -131,6 +141,7 @@ data class LauncherUiState(
     val drawerSections: List<AppSection> = emptyList(),
     val hiddenApps: List<AppEntry> = emptyList(),
     val vaultedApps: List<AppEntry> = emptyList(),
+    val systemLastUsedByPackage: Map<String, Long> = emptyMap(),
     val totalVisibleAppsCount: Int = 0,
     val telemetry: TelemetrySnapshot = TelemetrySnapshot(),
     val media: MediaPlaybackSnapshot = MediaPlaybackSnapshot(),
@@ -171,6 +182,7 @@ data class LauncherUiState(
     val openFolderId: String? = null,
     val contextMenuApp: AppEntry? = null,
     val frictionChallenge: FrictionChallenge? = null,
+    val appUpdate: AppUpdateSnapshot = AppUpdateSnapshot(currentVersionName = BuildConfig.VERSION_NAME),
     val statusBanner: String? = null,
     val statusBannerCanUndo: Boolean = false
 )
@@ -202,6 +214,7 @@ private data class OverlayState(
     val installedIconPacks: List<InstalledIconPack> = emptyList(),
     val contextMenuShortcuts: List<AppShortcutItem> = emptyList(),
     val forceShowSetupWizard: Boolean = false,
+    val appUpdate: AppUpdateSnapshot = AppUpdateSnapshot(currentVersionName = BuildConfig.VERSION_NAME),
     val statusBanner: String? = null,
     val statusBannerCanUndo: Boolean = false
 )
@@ -224,6 +237,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     private val settingsRepo = SettingsRepository(application)
     private val appRepo = AppRepository(application)
+    private val appUpdateRepo = AppUpdateRepository(application)
     private val telemetryRepo = SystemTelemetryRepository(application)
     private val mediaController = MediaControlController(application)
     private val weatherRepo = WeatherRepository()
@@ -242,6 +256,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     val focusTimerState: StateFlow<FocusTimerSnapshot> = _focusTimerState
     private val latestSteps = MutableStateFlow(0)
     private val stepPermissionTrigger = MutableStateFlow(0)
+    private val systemLastUsedFlow = MutableStateFlow<Map<String, Long>>(emptyMap())
     private val isLauncherForeground = MutableStateFlow(true)
     private val visibleWidgetType = MutableStateFlow<HomeWidgetType?>(null)
     private val lowRamHardware = DeviceProfileLogic.isLowRamHardware(application)
@@ -252,6 +267,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private var focusTimerJob: Job? = null
     private var contactSearchJob: Job? = null
     private var shortcutLoadJob: Job? = null
+    private var updateJob: Job? = null
+    private var pendingInstallAfterPermission: Boolean = false
+    private var updateFailureStreak: Int = 0
+    private var updateBackoffUntilElapsedMs: Long = 0L
+    private var lastSystemUsageOrderRefreshMs: Long = 0L
 
     val telemetryState: StateFlow<TelemetrySnapshot> = combine(
         settingsRepo.settingsFlow.map {
@@ -354,16 +374,29 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 pinned = it.pinnedComponents,
                 hidden = it.hiddenComponents,
                 vaulted = it.vaultedComponents,
-                aliases = it.appAliases
+                aliases = it.appAliases,
+                sortMode = it.homeAppsSortMode,
+                appLastUsedMs = it.appLastUsedMs,
+                recentAppKeys = it.recentAppKeys,
+                maxPinnedEssentials = it.maxPinnedEssentials
             )
         }.distinctUntilChanged(),
         installedAppsFlow,
-        overlayState.map { it.drawerSearchQuery }.distinctUntilChanged()
-    ) { keys, apps, searchQuery ->
+        overlayState.map { it.drawerSearchQuery }.distinctUntilChanged(),
+        systemLastUsedFlow
+    ) { keys, apps, searchQuery, systemLastUsed ->
         val invisibleKeys = keys.hidden + keys.vaulted
-        val byKey = apps.associateBy { it.componentKey }
-        val pinnedApps = keys.pinned.mapNotNull { byKey[it] }
-            .filter { it.componentKey !in invisibleKeys }
+        val pinnedApps = HomeAppsOrderLogic.orderHomeApps(
+            allApps = apps,
+            pinnedKeys = keys.pinned,
+            hiddenKeys = keys.hidden,
+            vaultedKeys = keys.vaulted,
+            sortMode = keys.sortMode,
+            appLastUsedMs = keys.appLastUsedMs,
+            recentAppKeys = keys.recentAppKeys,
+            systemLastUsedByPackage = systemLastUsed,
+            maxCount = keys.maxPinnedEssentials
+        )
         val filtered = AppFilterLogic.filterAndRank(
             apps = apps,
             query = searchQuery,
@@ -383,6 +416,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             drawerSections = sections,
             hiddenApps = hiddenApps,
             vaultedApps = vaultedApps,
+            systemLastUsedByPackage = systemLastUsed,
             totalVisibleAppsCount = visibleCount
         )
     }
@@ -434,6 +468,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             drawerSections = derivedApps.drawerSections,
             hiddenApps = derivedApps.hiddenApps,
             vaultedApps = derivedApps.vaultedApps,
+            systemLastUsedByPackage = derivedApps.systemLastUsedByPackage,
             totalVisibleAppsCount = derivedApps.totalVisibleAppsCount,
             media = media.copy(hasNotificationAccess = overlay.hasNotificationAccess || media.hasNotificationAccess),
             notifications = safeNotifications,
@@ -471,6 +506,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             openFolderId = overlay.openFolderId,
             contextMenuApp = overlay.contextMenuApp,
             frictionChallenge = overlay.frictionChallenge,
+            appUpdate = overlay.appUpdate,
             statusBanner = overlay.statusBanner,
             statusBannerCanUndo = overlay.statusBannerCanUndo
         )
@@ -581,6 +617,105 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
 
         refreshCalendarAndHealth(force = true)
+        refreshSystemAppUsageOrder(force = true)
+
+        // Clean stale cached update APKs, resume pending install after permission restart, & observe results
+        viewModelScope.launch {
+            appUpdateRepo.cleanupStaleApks()
+            val pendingInstall = settingsRepo.consumePendingUpdateInstall()
+            val cached = appUpdateRepo.findReadyCachedUpdate()
+            if (cached != null) {
+                val (tag, apkFile) = cached
+                val canInstall = appUpdateRepo.canRequestPackageInstalls()
+                val settings = settingsRepo.settingsFlow.first()
+                val isSkipped = !pendingInstall && settings.skippedUpdateTag == tag
+                val placeholderRelease = GitHubReleaseInfo(
+                    tagName = tag,
+                    versionName = GitHubUpdateLogic.normalizeVersion(tag),
+                    releaseName = tag,
+                    releaseNotes = "",
+                    htmlUrl = GitHubUpdateLogic.RELEASES_PAGE_URL,
+                    publishedAt = "",
+                    apkAssetName = apkFile.name,
+                    apkDownloadUrl = GitHubUpdateLogic.RELEASES_PAGE_URL,
+                    apkSizeBytes = apkFile.length()
+                )
+                overlayState.update { st ->
+                    st.copy(
+                        appUpdate = AppUpdateSnapshot(
+                            status = if (canInstall) AppUpdateStatus.READY_TO_INSTALL else AppUpdateStatus.NEEDS_INSTALL_PERMISSION,
+                            currentVersionName = BuildConfig.VERSION_NAME,
+                            latestRelease = placeholderRelease,
+                            downloadedBytes = apkFile.length(),
+                            totalBytes = apkFile.length(),
+                            downloadedApkPath = apkFile.absolutePath,
+                            lastCheckedAtMs = settings.lastUpdateCheckMs,
+                            isBannerDismissed = isSkipped
+                        )
+                    )
+                }
+                if (pendingInstall && canInstall) {
+                    installReadyUpdateInternal(apkFile)
+                }
+            }
+        }
+        viewModelScope.launch {
+            AppUpdateInstallBridge.lastResult.collect { res ->
+                if (res == null) return@collect
+                AppUpdateInstallBridge.consumeResult(res.id)
+                when {
+                    res.success -> {
+                        overlayState.update { st ->
+                            st.copy(
+                                appUpdate = st.appUpdate.copy(
+                                    status = AppUpdateStatus.UP_TO_DATE,
+                                    errorMessage = null
+                                )
+                            )
+                        }
+                        soundEngine.playConfirm(uiState.value.settings.retroSoundsEnabled)
+                        showStatusBanner(res.message)
+                    }
+                    res.aborted -> {
+                        overlayState.update { st ->
+                            val hasApk = !st.appUpdate.downloadedApkPath.isNullOrBlank()
+                            st.copy(
+                                appUpdate = st.appUpdate.copy(
+                                    status = if (hasApk) AppUpdateStatus.READY_TO_INSTALL else AppUpdateStatus.AVAILABLE,
+                                    errorMessage = null
+                                )
+                            )
+                        }
+                        showStatusBanner(res.message)
+                    }
+                    else -> {
+                        overlayState.update { st ->
+                            st.copy(
+                                appUpdate = st.appUpdate.copy(
+                                    status = AppUpdateStatus.ERROR,
+                                    errorMessage = res.message
+                                )
+                            )
+                        }
+                        soundEngine.playError(uiState.value.settings.retroSoundsEnabled)
+                        showStatusBanner(res.message)
+                    }
+                }
+            }
+        }
+        // Delay initial GitHub auto-update check so cold start stays instant and offline-first
+        viewModelScope.launch {
+            delay(2_500L)
+            val settings = settingsRepo.settingsFlow.first()
+            if (GitHubUpdateLogic.shouldAutoCheck(
+                    autoUpdateEnabled = settings.autoUpdateEnabled,
+                    lastCheckedAtMs = settings.lastUpdateCheckMs,
+                    nowMs = System.currentTimeMillis()
+                )
+            ) {
+                checkForAppUpdate(manual = false)
+            }
+        }
     }
 
     private fun registerScreenBreakReceiver() {
@@ -604,6 +739,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         focusTimerJob?.cancel()
         cooldownJob?.cancel()
         bannerJob?.cancel()
+        updateJob?.cancel()
         if (screenReceiverRegistered) {
             screenReceiverRegistered = false
             runCatching { getApplication<Application>().unregisterReceiver(screenBreakReceiver) }
@@ -622,6 +758,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         refreshSystemPermissions()
         hardwareRepo.refreshAsync(viewModelScope)
         refreshCalendarAndHealth(force = false)
+        refreshSystemAppUsageOrder(force = false)
+        if (pendingInstallAfterPermission && appUpdateRepo.canRequestPackageInstalls()) {
+            pendingInstallAfterPermission = false
+            viewModelScope.launch { settingsRepo.setPendingUpdateInstall(false) }
+            installReadyUpdate()
+        }
         viewModelScope.launch {
             settingsRepo.recordScreenUnlock(System.currentTimeMillis())
             val settings = settingsRepo.settingsFlow.first()
@@ -634,6 +776,29 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 refreshAiQuota(forceRemoteSync = false)
             }
             refreshWeatherIfStale(force = false, settingsOverride = settings)
+            if (nowElapsed >= updateBackoffUntilElapsedMs &&
+                GitHubUpdateLogic.shouldAutoCheck(
+                    autoUpdateEnabled = settings.autoUpdateEnabled,
+                    lastCheckedAtMs = settings.lastUpdateCheckMs,
+                    nowMs = System.currentTimeMillis()
+                )
+            ) {
+                checkForAppUpdate(manual = false)
+            }
+        }
+    }
+
+    private fun refreshSystemAppUsageOrder(force: Boolean) {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (!force && (nowElapsed - lastSystemUsageOrderRefreshMs) < USAGE_ORDER_REFRESH_DEBOUNCE_MS) {
+            return
+        }
+        lastSystemUsageOrderRefreshMs = nowElapsed
+        viewModelScope.launch {
+            val map = healthUsageRepo.loadPackageLastUsedMs()
+            if (map != systemLastUsedFlow.value) {
+                systemLastUsedFlow.value = map
+            }
         }
     }
 
@@ -761,6 +926,16 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun openAiProviderApp(provider: AiProviderId) {
         playKeySound()
         aiQuotaRepo.openProviderAppOrWeb(provider)
+        if (provider.packageName.isNotEmpty()) {
+            val state = uiState.value
+            val match = state.allApps.firstOrNull { app ->
+                app.packageName == provider.packageName &&
+                    app.componentKey !in state.settings.vaultedComponents
+            }
+            if (match != null) {
+                viewModelScope.launch { settingsRepo.recordRecentAppLaunch(match.componentKey) }
+            }
+        }
     }
 
     fun openAiProviderWeb(provider: AiProviderId) {
@@ -1408,7 +1583,296 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun movePinnedApp(app: AppEntry, delta: Int) {
         playKeySound()
-        viewModelScope.launch { settingsRepo.movePinnedApp(app.componentKey, delta) }
+        viewModelScope.launch {
+            if (uiState.value.settings.homeAppsSortMode != HomeAppsSortMode.MANUAL) {
+                settingsRepo.setHomeAppsSortMode(HomeAppsSortMode.MANUAL)
+            }
+            settingsRepo.movePinnedApp(app.componentKey, delta)
+        }
+    }
+
+    fun setHomeAppsSortMode(mode: HomeAppsSortMode) {
+        playKeySound()
+        viewModelScope.launch {
+            settingsRepo.setHomeAppsSortMode(mode)
+            showStatusBanner("HOME ORDER // ${mode.displayName}")
+        }
+    }
+
+    fun cycleHomeAppsSortMode() {
+        val all = HomeAppsSortMode.entries
+        val current = uiState.value.settings.homeAppsSortMode
+        val next = all[(all.indexOf(current) + 1) % all.size]
+        setHomeAppsSortMode(next)
+    }
+
+    // --- GitHub Releases Auto-Updater ---
+
+    fun toggleAutoUpdateEnabled() {
+        playKeySound()
+        val next = !uiState.value.settings.autoUpdateEnabled
+        viewModelScope.launch {
+            settingsRepo.setAutoUpdateEnabled(next)
+            showStatusBanner(if (next) "AUTO-UPDATE FROM GITHUB ON" else "AUTO-UPDATE PAUSED")
+            if (next) {
+                checkForAppUpdate(manual = false)
+            }
+        }
+    }
+
+    fun checkForAppUpdate(manual: Boolean = true) {
+        if (updateJob?.isActive == true) {
+            if (manual) showStatusBanner("UPDATE CHECK IN PROGRESS...")
+            return
+        }
+        if (manual) {
+            playKeySound()
+        }
+        updateJob = viewModelScope.launch {
+            val settings = settingsRepo.settingsFlow.first()
+            val curVersion = BuildConfig.VERSION_NAME
+            if (manual) {
+                overlayState.update { st ->
+                    st.copy(
+                        appUpdate = st.appUpdate.copy(
+                            status = AppUpdateStatus.CHECKING,
+                            currentVersionName = curVersion,
+                            errorMessage = null,
+                            isBannerDismissed = false
+                        )
+                    )
+                }
+            }
+
+            val releaseResult = appUpdateRepo.fetchLatestRelease()
+            releaseResult.onFailure { err ->
+                updateFailureStreak = (updateFailureStreak + 1).coerceAtMost(4)
+                val backoffMin = when (updateFailureStreak) {
+                    1 -> 15L
+                    2 -> 30L
+                    else -> 60L
+                }
+                updateBackoffUntilElapsedMs = SystemClock.elapsedRealtime() + backoffMin * 60_000L
+                val msg = (err.message?.takeIf { it.isNotBlank() } ?: "UPDATE CHECK FAILED").uppercase()
+                if (manual) {
+                    overlayState.update { st ->
+                        st.copy(
+                            appUpdate = st.appUpdate.copy(
+                                status = AppUpdateStatus.ERROR,
+                                currentVersionName = curVersion,
+                                errorMessage = msg
+                            )
+                        )
+                    }
+                    soundEngine.playError(settings.retroSoundsEnabled)
+                    showStatusBanner(msg)
+                }
+                return@launch
+            }
+
+            updateFailureStreak = 0
+            updateBackoffUntilElapsedMs = 0L
+            val nowMs = System.currentTimeMillis()
+            settingsRepo.recordUpdateCheck(nowMs)
+
+            val release = releaseResult.getOrNull()
+            if (release == null || !GitHubUpdateLogic.isRemoteVersionNewer(curVersion, release.tagName)) {
+                overlayState.update { st ->
+                    st.copy(
+                        appUpdate = st.appUpdate.copy(
+                            status = AppUpdateStatus.UP_TO_DATE,
+                            currentVersionName = curVersion,
+                            latestRelease = null,
+                            downloadedApkPath = null,
+                            lastCheckedAtMs = nowMs,
+                            errorMessage = null,
+                            isBannerDismissed = false
+                        )
+                    )
+                }
+                if (manual) {
+                    soundEngine.playConfirm(settings.retroSoundsEnabled)
+                    showStatusBanner("UP TO DATE // V$curVersion")
+                }
+                return@launch
+            }
+
+            // Newer version found on GitHub Releases!
+            val isSkippedOnHome = !manual && settings.skippedUpdateTag == release.tagName
+            if (manual && settings.skippedUpdateTag == release.tagName) {
+                settingsRepo.setSkippedUpdateTag("")
+            }
+
+            overlayState.update { st ->
+                st.copy(
+                    appUpdate = AppUpdateSnapshot(
+                        status = if (isSkippedOnHome) AppUpdateStatus.AVAILABLE else AppUpdateStatus.DOWNLOADING,
+                        currentVersionName = curVersion,
+                        latestRelease = release,
+                        downloadedBytes = 0L,
+                        totalBytes = release.apkSizeBytes,
+                        lastCheckedAtMs = nowMs,
+                        isBannerDismissed = isSkippedOnHome
+                    )
+                )
+            }
+
+            if (isSkippedOnHome) return@launch
+
+            if (manual) {
+                showStatusBanner("FOUND ${release.tagName.uppercase()} // DOWNLOADING...")
+            }
+
+            val dlResult = appUpdateRepo.downloadAndVerifyApk(
+                release = release,
+                onProgress = { downloaded, total ->
+                    overlayState.update { st ->
+                        st.copy(
+                            appUpdate = st.appUpdate.copy(
+                                status = AppUpdateStatus.DOWNLOADING,
+                                downloadedBytes = downloaded,
+                                totalBytes = if (total > 0L) total else st.appUpdate.totalBytes
+                            )
+                        )
+                    }
+                },
+                onVerifying = {
+                    overlayState.update { st ->
+                        st.copy(
+                            appUpdate = st.appUpdate.copy(status = AppUpdateStatus.VERIFYING)
+                        )
+                    }
+                }
+            )
+
+            dlResult.onFailure { err ->
+                val msg = (err.message?.takeIf { it.isNotBlank() } ?: "DOWNLOAD FAILED").uppercase()
+                overlayState.update { st ->
+                    st.copy(
+                        appUpdate = st.appUpdate.copy(
+                            status = AppUpdateStatus.ERROR,
+                            errorMessage = msg
+                        )
+                    )
+                }
+                if (manual) {
+                    soundEngine.playError(settings.retroSoundsEnabled)
+                    showStatusBanner(msg)
+                }
+                return@launch
+            }
+
+            val apkFile = dlResult.getOrThrow()
+            val canInstall = appUpdateRepo.canRequestPackageInstalls()
+            val readyStatus = if (canInstall) {
+                AppUpdateStatus.READY_TO_INSTALL
+            } else {
+                AppUpdateStatus.NEEDS_INSTALL_PERMISSION
+            }
+
+            overlayState.update { st ->
+                st.copy(
+                    appUpdate = st.appUpdate.copy(
+                        status = readyStatus,
+                        downloadedApkPath = apkFile.absolutePath,
+                        downloadedBytes = apkFile.length(),
+                        totalBytes = apkFile.length(),
+                        errorMessage = null,
+                        isBannerDismissed = false
+                    )
+                )
+            }
+
+            if (manual) {
+                installReadyUpdateInternal(apkFile)
+            } else if (appUpdateRepo.canSilentlySelfUpdate()) {
+                // Unattended self-update on Android 12+ when Moonmark is installer of record
+                installReadyUpdateInternal(apkFile)
+            }
+        }
+    }
+
+    fun installReadyUpdate() {
+        playKeySound()
+        val snap = overlayState.value.appUpdate
+        val apkPath = snap.downloadedApkPath
+        if (apkPath.isNullOrBlank()) {
+            checkForAppUpdate(manual = true)
+            return
+        }
+        val apkFile = File(apkPath)
+        if (!apkFile.isFile) {
+            checkForAppUpdate(manual = true)
+            return
+        }
+        viewModelScope.launch {
+            installReadyUpdateInternal(apkFile)
+        }
+    }
+
+    private suspend fun installReadyUpdateInternal(apkFile: File) {
+        if (!appUpdateRepo.canRequestPackageInstalls()) {
+            pendingInstallAfterPermission = true
+            settingsRepo.setPendingUpdateInstall(true)
+            overlayState.update { st ->
+                st.copy(
+                    appUpdate = st.appUpdate.copy(
+                        status = AppUpdateStatus.NEEDS_INSTALL_PERMISSION,
+                        errorMessage = null
+                    )
+                )
+            }
+            val opened = appUpdateRepo.openInstallPermissionSettings()
+            showStatusBanner(
+                if (opened) "ALLOW UNKNOWN APPS TO INSTALL UPDATE"
+                else "ENABLE INSTALL UNKNOWN APPS IN SETTINGS"
+            )
+            return
+        }
+        settingsRepo.setPendingUpdateInstall(false)
+
+        overlayState.update { st ->
+            st.copy(
+                appUpdate = st.appUpdate.copy(
+                    status = AppUpdateStatus.INSTALLING,
+                    errorMessage = null
+                )
+            )
+        }
+        val installRes = appUpdateRepo.installDownloadedApk(apkFile)
+        installRes.onFailure { err ->
+            val msg = (err.message?.takeIf { it.isNotBlank() } ?: "INSTALL FAILED").uppercase()
+            overlayState.update { st ->
+                st.copy(
+                    appUpdate = st.appUpdate.copy(
+                        status = AppUpdateStatus.ERROR,
+                        errorMessage = msg
+                    )
+                )
+            }
+            soundEngine.playError(uiState.value.settings.retroSoundsEnabled)
+            showStatusBanner(msg)
+        }
+    }
+
+    fun dismissUpdateBanner() {
+        playKeySound()
+        val tag = overlayState.value.appUpdate.latestRelease?.tagName.orEmpty()
+        overlayState.update { st ->
+            st.copy(appUpdate = st.appUpdate.copy(isBannerDismissed = true))
+        }
+        if (tag.isNotBlank()) {
+            viewModelScope.launch { settingsRepo.setSkippedUpdateTag(tag) }
+        }
+    }
+
+    fun openUpdateReleasePage() {
+        playKeySound()
+        val url = overlayState.value.appUpdate.latestRelease?.htmlUrl
+            ?: GitHubUpdateLogic.RELEASES_PAGE_URL
+        if (!appUpdateRepo.openReleasePageInBrowser(url)) {
+            showStatusBanner("UNABLE TO OPEN RELEASE PAGE")
+        }
     }
 
     fun openNotificationDigest() {
@@ -1587,7 +2051,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             return
         }
         val ok = appRepo.launchShortcut(shortcut.packageName, shortcut.id, shortcut.userSerial)
-        if (!ok) {
+        if (ok) {
+            val match = uiState.value.allApps.firstOrNull {
+                it.packageName == shortcut.packageName && it.userSerial == shortcut.userSerial
+            }
+            if (match != null) {
+                viewModelScope.launch { settingsRepo.recordRecentAppLaunch(match.componentKey) }
+            }
+        } else {
             soundEngine.playError(uiState.value.settings.retroSoundsEnabled)
             showStatusBanner("SHORTCUT UNAVAILABLE")
         }
@@ -1601,7 +2072,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             return
         }
         val ok = appRepo.launchShortcut(entry.packageName, entry.shortcutId, entry.userSerial)
-        if (!ok) {
+        if (ok) {
+            val match = uiState.value.allApps.firstOrNull {
+                it.packageName == entry.packageName && it.userSerial == entry.userSerial
+            }
+            if (match != null) {
+                viewModelScope.launch { settingsRepo.recordRecentAppLaunch(match.componentKey) }
+            }
+        } else {
             soundEngine.playError(uiState.value.settings.retroSoundsEnabled)
             showStatusBanner("SHORTCUT EXPIRED")
         }
@@ -2271,7 +2749,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun reorderPinnedApp(fromIndex: Int, toIndex: Int) {
         playKeySound()
-        viewModelScope.launch { settingsRepo.reorderPinnedComponent(fromIndex, toIndex) }
+        viewModelScope.launch {
+            if (uiState.value.settings.homeAppsSortMode != HomeAppsSortMode.MANUAL) {
+                settingsRepo.setHomeAppsSortMode(HomeAppsSortMode.MANUAL)
+            }
+            settingsRepo.reorderPinnedComponent(fromIndex, toIndex)
+        }
     }
 
     fun toggleWorkProfilePaused() {
@@ -2588,6 +3071,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     companion object {
         private const val RESUME_REFRESH_DEBOUNCE_MS = 30_000L
+        private const val USAGE_ORDER_REFRESH_DEBOUNCE_MS = 1_500L
     }
 }
 
@@ -2598,7 +3082,11 @@ private data class AppDerivationKeys(
     val pinned: List<String>,
     val hidden: Set<String>,
     val vaulted: Set<String>,
-    val aliases: Map<String, String>
+    val aliases: Map<String, String>,
+    val sortMode: HomeAppsSortMode,
+    val appLastUsedMs: Map<String, Long>,
+    val recentAppKeys: List<String>,
+    val maxPinnedEssentials: Int
 )
 
 private data class DerivedAppsSnapshot(
@@ -2608,5 +3096,6 @@ private data class DerivedAppsSnapshot(
     val drawerSections: List<AppSection>,
     val hiddenApps: List<AppEntry>,
     val vaultedApps: List<AppEntry>,
+    val systemLastUsedByPackage: Map<String, Long>,
     val totalVisibleAppsCount: Int
 )

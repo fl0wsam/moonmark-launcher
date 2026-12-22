@@ -28,6 +28,7 @@ import dev.moonmark.launcher.BuildConfig
 import dev.moonmark.launcher.domain.DetoxStatsLogic
 import dev.moonmark.launcher.domain.FocusScheduleLogic
 import dev.moonmark.launcher.model.AppEntry
+import dev.moonmark.launcher.model.AppUpdateStatus
 import dev.moonmark.launcher.model.FrictionMode
 import dev.moonmark.launcher.model.GestureAction
 import dev.moonmark.launcher.model.HomeWidgetType
@@ -37,6 +38,8 @@ import dev.moonmark.launcher.ui.LauncherUiState
 import dev.moonmark.launcher.ui.components.MonoCard
 import dev.moonmark.launcher.ui.components.MonoHardwareKey
 import dev.moonmark.launcher.ui.components.PixelDivider
+import dev.moonmark.launcher.ui.components.PixelProgressBar
+import kotlin.math.roundToInt
 
 @Composable
 internal fun FrictionDetoxSectionCard(
@@ -636,12 +639,144 @@ internal fun VaultAndHiddenSectionCard(
 
 @Composable
 internal fun BackupAboutSectionCard(
-    hapticsEnabled: Boolean,
+    state: LauncherUiState,
+    onToggleAutoUpdate: () -> Unit,
+    onCheckForUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
+    onOpenReleaseNotes: () -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit
 ) {
     val palette = LocalLauncherPalette.current
+    val settings = state.settings
+    val hapticsEnabled = settings.hapticsEnabled
+    val update = state.appUpdate
+    val release = update.latestRelease
+
     MonoCard {
+        Text(
+            text = "AUTO-UPDATE // GITHUB RELEASES",
+            style = MaterialTheme.typography.labelMedium,
+            color = palette.inkMuted
+        )
+        SettingsToggleRow(
+            title = "AUTO-UPDATE FROM GITHUB (FL0WSAM/MOONMARK-LAUNCHER)",
+            checked = settings.autoUpdateEnabled,
+            onToggle = onToggleAutoUpdate
+        )
+
+        val statusSummary = when (update.status) {
+            AppUpdateStatus.CHECKING -> "CHECKING GITHUB RELEASES..."
+            AppUpdateStatus.UP_TO_DATE -> "UP TO DATE // V${BuildConfig.VERSION_NAME}"
+            AppUpdateStatus.AVAILABLE -> "NEW VERSION AVAILABLE // ${release?.tagName?.uppercase().orEmpty()}"
+            AppUpdateStatus.DOWNLOADING -> {
+                val pct = (update.downloadProgress * 100f).roundToInt()
+                if (update.totalBytes > 0L) "DOWNLOADING ${release?.tagName?.uppercase().orEmpty()} // $pct%"
+                else "DOWNLOADING ${release?.tagName?.uppercase().orEmpty()}..."
+            }
+            AppUpdateStatus.VERIFYING -> "VERIFYING SHA-256 & PACKAGE SIGNATURE..."
+            AppUpdateStatus.READY_TO_INSTALL -> "VERIFIED & READY // ${release?.tagName?.uppercase().orEmpty()}"
+            AppUpdateStatus.NEEDS_INSTALL_PERMISSION -> "ALLOW INSTALL UNKNOWN APPS TO APPLY ${release?.tagName?.uppercase().orEmpty()}"
+            AppUpdateStatus.INSTALLING -> "INSTALLING ${release?.tagName?.uppercase().orEmpty()}..."
+            AppUpdateStatus.ERROR -> update.errorMessage ?: "UPDATE CHECK FAILED"
+            AppUpdateStatus.IDLE -> "INSTALLED: V${BuildConfig.VERSION_NAME} // AUTO-CHECK EVERY 6H"
+        }
+
+        Text(
+            text = statusSummary,
+            style = MaterialTheme.typography.labelSmall,
+            color = when (update.status) {
+                AppUpdateStatus.ERROR,
+                AppUpdateStatus.READY_TO_INSTALL,
+                AppUpdateStatus.NEEDS_INSTALL_PERMISSION,
+                AppUpdateStatus.AVAILABLE -> palette.accentText
+                else -> palette.inkMuted
+            }
+        )
+
+        if (update.status == AppUpdateStatus.DOWNLOADING || update.status == AppUpdateStatus.VERIFYING) {
+            Spacer(modifier = Modifier.height(6.dp))
+            PixelProgressBar(
+                progress = if (update.status == AppUpdateStatus.VERIFYING) 1f else update.downloadProgress,
+                segments = 16,
+                accentFill = true
+            )
+        }
+
+        if (release != null && release.releaseNotes.isNotBlank()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = release.releaseNotes,
+                style = MaterialTheme.typography.labelSmall.forBilingualText(release.releaseNotes),
+                color = palette.inkMuted,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            when (update.status) {
+                AppUpdateStatus.READY_TO_INSTALL -> {
+                    MonoHardwareKey(
+                        label = "INSTALL ${release?.tagName?.uppercase() ?: "UPDATE"}",
+                        onClick = onInstallUpdate,
+                        accent = true,
+                        compact = true,
+                        hapticsEnabled = hapticsEnabled,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                AppUpdateStatus.NEEDS_INSTALL_PERMISSION -> {
+                    MonoHardwareKey(
+                        label = "ALLOW & INSTALL",
+                        onClick = onInstallUpdate,
+                        accent = true,
+                        compact = true,
+                        hapticsEnabled = hapticsEnabled,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                AppUpdateStatus.CHECKING,
+                AppUpdateStatus.DOWNLOADING,
+                AppUpdateStatus.VERIFYING,
+                AppUpdateStatus.INSTALLING -> {
+                    MonoHardwareKey(
+                        label = "WORKING...",
+                        onClick = {},
+                        enabled = false,
+                        compact = true,
+                        hapticsEnabled = hapticsEnabled,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                else -> {
+                    MonoHardwareKey(
+                        label = if (release != null) "UPDATE TO ${release.tagName.uppercase()}" else "CHECK FOR UPDATES",
+                        onClick = onCheckForUpdate,
+                        accent = release != null,
+                        filled = release == null,
+                        compact = true,
+                        hapticsEnabled = hapticsEnabled,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            MonoHardwareKey(
+                label = "GITHUB",
+                onClick = onOpenReleaseNotes,
+                compact = true,
+                hapticsEnabled = hapticsEnabled
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        PixelDivider()
+        Spacer(modifier = Modifier.height(12.dp))
+
         Text(
             text = "CONFIG BACKUP // JSON",
             style = MaterialTheme.typography.labelMedium,

@@ -94,6 +94,40 @@ object AppAliasCodec {
     }
 }
 
+object AppLastUsedCodec {
+    private const val FIELD_SEP = '\t'
+    private const val RECORD_SEP = '\n'
+    const val MAX_ENTRIES = 120
+
+    fun encode(lastUsedMs: Map<String, Long>): String {
+        if (lastUsedMs.isEmpty()) return ""
+        return lastUsedMs.entries
+            .asSequence()
+            .filter { it.key.isNotBlank() && it.value > 0L }
+            .sortedByDescending { it.value }
+            .take(MAX_ENTRIES)
+            .joinToString(RECORD_SEP.toString()) { (k, ts) ->
+                "${CodecText.escape(k)}$FIELD_SEP$ts"
+            }
+    }
+
+    fun decode(raw: String): Map<String, Long> {
+        val out = LinkedHashMap<String, Long>()
+        CodecText.splitLines(raw).forEach { line ->
+            val parts = line.split(FIELD_SEP, limit = 2)
+            if (parts.size == 2) {
+                val k = CodecText.unescape(parts[0])
+                val ts = parts[1].trim().toLongOrNull() ?: 0L
+                if (k.isNotBlank() && ts > 0L) {
+                    val existing = out[k] ?: 0L
+                    if (ts > existing) out[k] = ts
+                }
+            }
+        }
+        return out
+    }
+}
+
 object EssentialsOrderLogic {
     fun moveItem(list: List<String>, key: String, delta: Int): List<String> {
         val idx = list.indexOf(key)
